@@ -199,6 +199,41 @@ func TestMirrorFromSeveralUpstreams(t *testing.T) {
 	}
 }
 
+// A mirror of every ref, and a mirror by revision id, come from the second
+// upstream when the first does not have the repository.
+func TestMirrorAllRefsAndARevisionIDFromTheSecondUpstream(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	first, second := newSwitchHub(t), newSwitchHub(t)
+	pushed := push(t, second.inst, "acme/tiny", modelFiles, client.PushOptions{})
+	tagged := push(t, second.inst, "acme/tiny", map[string]string{"weights.bin": "v1"}, client.PushOptions{Branch: "release", Tags: []string{"v1"}})
+	push(t, first.inst, "acme/other", modelFiles, client.PushOptions{})
+	local := several(t, server.Config{}, server.UpstreamConfig{URL: first.url}, server.UpstreamConfig{URL: second.url})
+	cl := client.New(local.URL, local.Write)
+
+	done, err := cl.MirrorAllRefs(ctx, "acme/tiny", "", nil)
+	if err != nil || len(done.Refs) != 3 {
+		t.Fatalf("mirror of every ref: %+v, %v", done, err)
+	}
+	for _, r := range done.Refs {
+		if r.Outcome != "mirrored" {
+			t.Fatalf("ref %s: %s (%s)", r.Name, r.Outcome, r.Detail)
+		}
+	}
+	for ref, want := range map[string]string{"main": pushed.SHA, "release": tagged.SHA, "v1": tagged.SHA} {
+		c, err := local.Reg.Resolve(ctx, "acme/tiny", ref)
+		if err != nil || c.SHA != want || c.Upstream != second.url {
+			t.Fatalf("%s: %+v, %v", ref, c, err)
+		}
+	}
+
+	other := push(t, second.inst, "acme/second-only", modelFiles, client.PushOptions{})
+	byID, err := cl.Mirror(ctx, "acme/second-only", other.SHA, "", nil)
+	if err != nil || byID.SHA != other.SHA || byID.Ref != "" {
+		t.Fatalf("mirror by revision id: %+v, %v", byID, err)
+	}
+}
+
 // A token the mirror request supplies goes to the first upstream only.
 func TestSuppliedUpstreamTokenGoesToTheFirstUpstreamOnly(t *testing.T) {
 	t.Parallel()

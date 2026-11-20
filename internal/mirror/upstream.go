@@ -75,11 +75,14 @@ func (b blamedBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// Upstream talks to a hub's public HTTP API.
+// Upstream talks to a hub's public HTTP API: one of the upstreams the
+// operator lists (Upstreams).
 //
-// The operator configures one address, Endpoint, and trusts it. Everything
-// else the upstream can make the registry contact (a redirect, a link to
-// the next page of a listing) is held to the rules in guard.go.
+// The operator configures its address, Endpoint, and trusts it, and its
+// Token goes to that address and nowhere else. Everything else the upstream
+// can make the registry contact (a redirect, a link to the next page of a
+// listing) is held to the rules in guard.go, and that includes the address
+// of another configured upstream.
 type Upstream struct {
 	Endpoint string
 	Token    string
@@ -191,7 +194,7 @@ func (u *Upstream) get(ctx context.Context, rawURL string, header http.Header) (
 		}
 		resp, err := client.Do(req)
 		if err != nil {
-			return nil, fmt.Errorf("reach upstream: %w", err)
+			return nil, unavailable{err: fmt.Errorf("reach upstream: %w", err)}
 		}
 		if !isRedirect(resp.StatusCode) {
 			return u.checked(ctx, resp, trusted)
@@ -258,11 +261,48 @@ func (u *Upstream) checked(ctx context.Context, resp *http.Response, trusted boo
 		}
 		return nil, fmt.Errorf("%w (%d): %s", ErrUpstreamAuth, resp.StatusCode, hint)
 	case http.StatusNotFound:
-		return nil, fmt.Errorf("%w%s", ErrUpstreamNotFound, detail)
+		err := fmt.Errorf("%w%s", ErrUpstreamNotFound, detail)
+		// A hub says which of the two it did not find. Only the configured
+		// hub's word is taken, as with the reason above.
+		if trusted && resp.Header.Get("X-Error-Code") == hubCodeRevisionNotFound {
+			return nil, missingRevision{err}
+		}
+		return nil, err
+	case http.StatusTooManyRequests:
+		return nil, unavailable{err: fmt.Errorf("upstream returned %d%s", resp.StatusCode, detail), status: resp.StatusCode}
 	default:
-		return nil, fmt.Errorf("upstream returned %d%s", resp.StatusCode, detail)
+		err := fmt.Errorf("upstream returned %d%s", resp.StatusCode, detail)
+		if resp.StatusCode >= http.StatusInternalServerError {
+			return nil, unavailable{err: err, status: resp.StatusCode}
+		}
+		return nil, err
 	}
 }
+
+// hubCodeRevisionNotFound is the X-Error-Code a hub sends with a "not
+// found" for a revision of a repository it has.
+const hubCodeRevisionNotFound = "RevisionNotFound"
+
+// unavailable marks a failure that says the upstream itself is not working:
+// it could not be reached, it answered with a server error, or it asked the
+// registry to slow down. It is what an upstream's breaker counts
+// (upstreams.go). status is the status it answered with; 0 when it could not
+// be reached. It adds nothing to the message.
+type unavailable struct {
+	err    error
+	status int
+}
+
+func (e unavailable) Error() string { return e.err.Error() }
+func (e unavailable) Unwrap() error { return e.err }
+
+// missingRevision marks a "not found" for a revision of a repository the
+// upstream has: the upstream has the repository and not that branch, tag or
+// revision id. errors.Is still finds ErrUpstreamNotFound in it.
+type missingRevision struct{ err error }
+
+func (e missingRevision) Error() string { return e.err.Error() }
+func (e missingRevision) Unwrap() error { return e.err }
 
 // apiRepo is the address in the hub's API of the repository whose key
 // (registry.RepoKey) is key: under /api/models/ for a model and
@@ -418,8 +458,15 @@ func (u *Upstream) tree(ctx context.Context, repo, sha string) ([]Entry, error) 
 // connection drops part-way the returned reader reconnects and continues
 // from where it stopped.
 func (u *Upstream) open(ctx context.Context, repo, sha, path string) io.ReadCloser {
+	return u.openFile(ctx, repo, sha, path, false)
+}
+
+// openFile is open. With failFast, a first connection that fails is not
+// retried: the caller has another upstream to ask. Once the file has begun
+// to arrive, a dropped connection is resumed either way.
+func (u *Upstream) openFile(ctx context.Context, repo, sha, path string, failFast bool) io.ReadCloser {
 	fileURL := u.endpoint() + "/" + repo + "/resolve/" + sha + "/" + kit.EscapePath(path)
-	return &resumeReader{ctx: ctx, backoff: u.retryWait, open: func(offset int64) (io.ReadCloser, error) {
+	return &resumeReader{ctx: ctx, backoff: u.retryWait, failFast: failFast, open: func(offset int64) (io.ReadCloser, error) {
 		h := http.Header{"Accept-Encoding": {"identity"}}
 		if offset > 0 {
 			h.Set("Range", fmt.Sprintf("bytes=%d-", offset))
@@ -449,6 +496,9 @@ type resumeReader struct {
 	// backoff, when set, replaces the growing wait between reconnections.
 	// Only tests set it, to not spend seconds waiting.
 	backoff time.Duration
+	// failFast gives up on a first connection that fails, without retrying;
+	// opened is set once a connection has succeeded.
+	failFast, opened bool
 }
 
 func (r *resumeReader) Read(p []byte) (int, error) {
@@ -456,12 +506,12 @@ func (r *resumeReader) Read(p []byte) (int, error) {
 		if r.cur == nil {
 			body, err := r.open(r.offset)
 			if err != nil {
-				if !r.retryable(err) {
+				if (r.failFast && !r.opened) || !r.retryable(err) {
 					return 0, err
 				}
 				continue
 			}
-			r.cur = body
+			r.cur, r.opened = body, true
 		}
 		n, err := r.cur.Read(p)
 		r.offset += int64(n)

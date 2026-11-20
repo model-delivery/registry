@@ -46,6 +46,11 @@ const (
 	RefDeletedUpstream RefOutcome = "deleted_upstream"
 	// RefFailed: the ref could not be mirrored; nothing of it was recorded.
 	RefFailed RefOutcome = "failed"
+	// RefHeld: the registry's branch came from an upstream earlier in the
+	// list than the one that answered, which points it elsewhere or does not
+	// have it. The branch stays where it is until an upstream at least as
+	// early as its own answers (see MirrorRefsFrom).
+	RefHeld RefOutcome = "held"
 )
 
 // RefResult is what mirroring did with one ref.
@@ -120,15 +125,39 @@ func (r RefsResult) DoneEvent() RefsDone {
 // ListRefs asks the upstream for the branches and tags of the repository
 // whose key is key, branches first. Every failure is the upstream's.
 func ListRefs(ctx context.Context, up *Upstream, key string, slot Slot) ([]UpstreamRef, error) {
+	listing, err := ListRefsFrom(ctx, Single(up), key, slot)
+	return listing.Refs, err
+}
+
+// RefListing is a repository's branches and tags as one upstream lists
+// them.
+type RefListing struct {
+	Refs []UpstreamRef
+	// From is the place in the list, from 1, of the upstream that listed
+	// them.
+	From int
+}
+
+// ListRefsFrom asks the upstreams in order for the branches and tags of the
+// repository whose key is key, and takes them whole from the first that has
+// the repository. That upstream is authoritative for the repository's
+// names. Every failure is the upstream's.
+func ListRefsFrom(ctx context.Context, set *Upstreams, key string, slot Slot) (RefListing, error) {
 	if err := registry.ValidateRepoKey(key); err != nil {
-		return nil, err
+		return RefListing{}, err
 	}
 	var listed []UpstreamRef
-	err := hold(ctx, slot, func() (err error) {
-		listed, err = up.refs(ctx, key)
-		return err
+	from, err := set.try(ctx, set.members, key, nil, func(m member) error {
+		return blame(hold(ctx, slot, func() (err error) {
+			listed, err = m.up.refs(ctx, key)
+			return err
+		}))
 	})
-	return listed, blame(err)
+	if err != nil {
+		return RefListing{}, blame(err)
+	}
+	set.provided(from.pos, ServedListing)
+	return RefListing{Refs: listed, From: from.pos}, nil
 }
 
 // MirrorRefs mirrors the refs spec names of the repository whose key is
@@ -143,18 +172,39 @@ func ListRefs(ctx context.Context, up *Upstream, key string, slot Slot) ([]Upstr
 // file lines and a ref line per ref; the done line is the caller's to send
 // (RefsResult.DoneEvent).
 func MirrorRefs(ctx context.Context, up *Upstream, reg *registry.Registry, key string, spec registry.FollowSpec, listed []UpstreamRef, opt Options) (RefsResult, error) {
+	return MirrorRefsFrom(ctx, Single(up), reg, key, spec, RefListing{Refs: listed, From: 1}, opt)
+}
+
+// MirrorRefsFrom is MirrorRefs with several upstreams, for refs as listing
+// gives them (ListRefsFrom). Each ref's revision is fetched from the
+// upstreams that have it, the one that listed the refs first.
+//
+// A branch the registry holds moves only on the word of the upstream its
+// revision came from, or of one earlier in the list. When a later upstream
+// answered for the repository (the earlier ones could not be reached, or no
+// longer have it), it can add branches and tags the registry does not have,
+// but a branch that came from an earlier upstream is held where it is
+// (RefHeld): two upstreams that disagree cannot move a branch back and forth
+// while the earlier one comes and goes. A revision recorded before the
+// registry kept each revision's upstream counts as coming from the
+// repository's upstream; one from an upstream no longer configured holds
+// nothing back.
+func MirrorRefsFrom(ctx context.Context, set *Upstreams, reg *registry.Registry, key string, spec registry.FollowSpec, listing RefListing, opt Options) (RefsResult, error) {
 	if err := registry.ValidateRepoKey(key); err != nil {
 		return RefsResult{}, err
 	}
+	listed := listing.Refs
 	if spec.AllRefs == (spec.Branch != "") {
 		return RefsResult{}, fmt.Errorf("%w: mirror one branch or every branch and tag", registry.ErrInvalid)
 	}
 	held := map[string]registry.Ref{}
+	m := refMirror{set: set, from: listing.From, reg: reg, key: key, opt: opt, progress: opt.Progress}
 	switch repo, err := reg.GetRepo(ctx, key); {
 	case errors.Is(err, registry.ErrRepoNotFound):
 	case err != nil:
 		return RefsResult{}, err
 	default:
+		m.repoUpstream = repo.Upstream
 		refs, err := reg.Refs(ctx, repo)
 		if err != nil {
 			return RefsResult{}, err
@@ -164,7 +214,6 @@ func MirrorRefs(ctx context.Context, up *Upstream, reg *registry.Registry, key s
 		}
 	}
 
-	m := refMirror{up: up, reg: reg, key: key, opt: opt, progress: opt.Progress}
 	if m.progress == nil {
 		m.progress = func(Event) {}
 	}
@@ -199,7 +248,7 @@ func MirrorRefs(ctx context.Context, up *Upstream, reg *registry.Registry, key s
 		if _, isTag := upstream[spec.Branch]; isTag {
 			r.Outcome, r.Detail = RefConflict, "the upstream has a tag of this name, not a branch; the registry's ref is left as it is"
 		}
-		report(r)
+		report(m.holdGone(ctx, r, held[spec.Branch]))
 	}
 	if spec.AllRefs {
 		var gone []string
@@ -211,8 +260,8 @@ func MirrorRefs(ctx context.Context, up *Upstream, reg *registry.Registry, key s
 		sort.Strings(gone)
 		for _, name := range gone {
 			h := held[name]
-			report(RefResult{Name: name, Kind: h.Kind, Outcome: RefDeletedUpstream, Previous: h.SHA,
-				Detail: "the upstream no longer has this " + string(h.Kind) + "; the registry keeps it"})
+			report(m.holdGone(ctx, RefResult{Name: name, Kind: h.Kind, Outcome: RefDeletedUpstream, Previous: h.SHA,
+				Detail: "the upstream no longer has this " + string(h.Kind) + "; the registry keeps it"}, h))
 		}
 	}
 	out.DownloadedBytes, out.ReusedBytes = m.downloaded, m.reused
@@ -221,13 +270,64 @@ func MirrorRefs(ctx context.Context, up *Upstream, reg *registry.Registry, key s
 
 // refMirror is one run of MirrorRefs.
 type refMirror struct {
-	up       *Upstream
-	reg      *registry.Registry
-	key      string
-	opt      Options
-	progress func(Event)
+	set *Upstreams
+	// from is the place in the list of the upstream that listed the refs.
+	from int
+	reg  *registry.Registry
+	key  string
+	// repoUpstream is the repository's upstream field: where a revision
+	// recorded before revisions kept their own came from.
+	repoUpstream string
+	opt          Options
+	progress     func(Event)
 
 	downloaded, reused int64
+}
+
+// cameFrom is the place in the list of the upstream the registry's
+// revision sha came from; 0 when that is not known or is no longer
+// configured.
+func (m *refMirror) cameFrom(ctx context.Context, sha string) (int, error) {
+	c, err := m.reg.Resolve(ctx, m.key, sha)
+	if err != nil {
+		return 0, err
+	}
+	if c.Upstream != "" {
+		return m.set.Position(c.Upstream), nil
+	}
+	return m.set.Position(m.repoUpstream), nil
+}
+
+// heldBack reports whether the registry's branch h stays where it is
+// because it came from an upstream earlier in the list than the one that
+// answered, and if so explains it.
+func (m *refMirror) heldBack(ctx context.Context, h registry.Ref) (string, bool, error) {
+	if h.Kind != registry.KindBranch || m.from <= 1 {
+		return "", false, nil
+	}
+	pos, err := m.cameFrom(ctx, h.SHA)
+	if err != nil || pos == 0 || pos >= m.from {
+		return "", false, err
+	}
+	return fmt.Sprintf("the branch came from upstream %d, and upstream %d answered because the ones before it did not; "+
+		"a branch moves only on the word of the upstream it came from or of one earlier in the list, so it stays at %s until one of them answers",
+		pos, m.from, h.SHA), true, nil
+}
+
+// holdGone is r, a ref the registry has and the answering upstream does
+// not, held instead when heldBack says so.
+func (m *refMirror) holdGone(ctx context.Context, r RefResult, h registry.Ref) RefResult {
+	if h.Name == "" {
+		return r
+	}
+	detail, held, err := m.heldBack(ctx, h)
+	switch {
+	case err != nil:
+		return m.failed(r, err)
+	case held:
+		r.Outcome, r.Detail = RefHeld, detail
+	}
+	return r
 }
 
 // one decides what to do with the upstream ref u, given the registry's ref
@@ -246,6 +346,16 @@ func (m *refMirror) one(ctx context.Context, u UpstreamRef, h registry.Ref) RefR
 		res.Outcome = RefTagMoved
 		res.Detail = (&TagMovedError{Repo: m.key, Tag: u.Name, Local: h.SHA, Upstream: u.SHA}).Error()
 		return res
+	}
+	if h.Name != "" && h.SHA != u.SHA {
+		detail, held, err := m.heldBack(ctx, h)
+		switch {
+		case err != nil:
+			return m.failed(res, err)
+		case held:
+			res.Outcome, res.Detail = RefHeld, detail
+			return res
+		}
 	}
 	c, err := m.reg.Resolve(ctx, m.key, u.SHA)
 	complete := false
@@ -275,7 +385,7 @@ func (m *refMirror) one(ctx context.Context, u UpstreamRef, h registry.Ref) RefR
 	}
 	var plan *Plan
 	if err := hold(ctx, m.opt.ListingSlot, func() (err error) {
-		plan, err = Prepare(ctx, m.up, m.key, u.SHA)
+		plan, err = m.set.prepare(ctx, m.set.startingAt(m.from), m.key, u.SHA)
 		return err
 	}); err != nil {
 		return m.failed(res, err)

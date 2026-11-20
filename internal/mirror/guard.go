@@ -17,14 +17,15 @@ import (
 
 // Where the upstream may send the registry.
 //
-// The operator names one upstream address and trusts it: it may well be on
-// a private network, or on this machine. What the upstream then answers is
-// not trusted the same way. A redirect can name any address, and without a
+// The operator names each upstream's address and trusts it: it may well be
+// on a private network, or on this machine. What an upstream then answers
+// is not trusted the same way. A redirect can name any address, and without a
 // check a hub that is compromised, or impersonated on an intercepted
 // connection, could make the registry fetch from a service that only the
 // registry's own network can reach.
 //
-// So a request that leaves the configured scheme, host and port:
+// So a request that leaves the scheme, host and port of the upstream it
+// was made for (another configured upstream's included):
 //
 //   - never carries the upstream token (Upstream.get), and
 //   - is refused if it leads to a loopback, private, link-local or

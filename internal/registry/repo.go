@@ -192,11 +192,11 @@ type Commit struct {
 	RepoID int64  `json:"-"`
 	Repo   string `json:"repo"`
 	// RepoType is the type of Repo; absent from the document for a model.
-	RepoType     RepoType  `json:"repo_type,omitzero"`
-	SHA          string    `json:"sha"`
-	Parent       string    `json:"parent,omitempty"`
-	Message      string    `json:"message,omitempty"`
-	Source       Source    `json:"source"`
+	RepoType RepoType `json:"repo_type,omitzero"`
+	SHA      string   `json:"sha"`
+	Parent   string   `json:"parent,omitempty"`
+	Message  string   `json:"message,omitempty"`
+	Source   Source   `json:"source"`
 	// Upstream is the upstream the revision's listing was taken from, as
 	// configured when it was recorded. It is empty for a revision that did
 	// not come from an upstream, and for one recorded before the registry

@@ -4,9 +4,11 @@
 package mirror
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"sync"
 
 	"github.com/model-delivery/registry/internal/blob"
@@ -159,6 +161,11 @@ func (e *TagMovedError) Is(target error) bool { return target == registry.ErrCon
 
 // Plan is a resolved upstream revision, ready to be copied.
 type Plan struct {
+	// set is the upstreams the revision's files are fetched from, and from
+	// the one that gave the listing, which is asked first.
+	set  *Upstreams
+	from member
+	// up is from's upstream: the one the listing came from.
 	up       *Upstream
 	revision string
 	// target is where the revision is recorded: under the branch or tag it
@@ -178,13 +185,47 @@ type Plan struct {
 // "datasets/namespace/name". Nothing is written locally, so callers can
 // report upstream errors before committing to a long transfer.
 func Prepare(ctx context.Context, up *Upstream, repo, revision string) (*Plan, error) {
+	return PrepareFrom(ctx, Single(up), repo, revision)
+}
+
+// PrepareFrom is Prepare from the first of the upstreams that has the
+// revision (upstreams.go has the rules, including the one for names). The
+// listing is taken whole from that upstream.
+func PrepareFrom(ctx context.Context, set *Upstreams, repo, revision string) (*Plan, error) {
+	return set.prepare(ctx, set.members, repo, revision)
+}
+
+// prepare is PrepareFrom, asking the upstreams in the given order.
+func (s *Upstreams) prepare(ctx context.Context, order []member, repo, revision string) (*Plan, error) {
 	if err := registry.ValidateRepoKey(repo); err != nil {
 		return nil, err
 	}
-	typ, _ := registry.SplitRepoKey(repo)
 	if revision == "" {
 		revision = defaultRevision
 	}
+	// The first upstream that has the repository is authoritative for its
+	// names: one that has it and not the name settles it. Any upstream may
+	// answer for a revision id.
+	var stop stopRule
+	if !registry.IsSHA(revision) {
+		stop = func(err error) bool { return errors.As(err, new(missingRevision)) }
+	}
+	var plan *Plan
+	from, err := s.try(ctx, order, repo+"@"+revision, stop, func(m member) (err error) {
+		plan, err = prepareAt(ctx, m.up, repo, revision)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	plan.set, plan.from, plan.up = s, from, from.up
+	s.provided(from.pos, ServedListing)
+	return plan, nil
+}
+
+// prepareAt resolves repo@revision at one upstream and lists its files.
+func prepareAt(ctx context.Context, up *Upstream, repo, revision string) (*Plan, error) {
+	typ, _ := registry.SplitRepoKey(repo)
 	// Everything that can fail from here on is the upstream's doing: it
 	// could not be reached, or what it answered cannot be mirrored.
 	info, err := up.info(ctx, repo, revision)
@@ -212,7 +253,7 @@ func Prepare(ctx context.Context, up *Upstream, repo, revision string) (*Plan, e
 			return nil, blame(err)
 		}
 	}
-	plan := &Plan{up: up, revision: revision, Repo: key, Type: typ, Info: info, Entries: entries}
+	plan := &Plan{revision: revision, Repo: key, Type: typ, Info: info, Entries: entries}
 	if !registry.IsSHA(revision) {
 		kind, err := refKind(ctx, up, key, revision)
 		if err != nil {
@@ -248,6 +289,12 @@ func refKind(ctx context.Context, up *Upstream, key, name string) (registry.RefK
 	}
 	return kind, nil
 }
+
+// Upstream is the address of the upstream the plan's listing came from.
+func (p *Plan) Upstream() string { return p.up.endpoint() }
+
+// UpstreamPosition is that upstream's place in the list, from 1.
+func (p *Plan) UpstreamPosition() int { return p.from.pos }
 
 // storedInfo is the upstream's model description as it is kept with the
 // revision: all of it, or none when it is over maxStoredInfo.
@@ -362,7 +409,7 @@ func (p *Plan) ExecuteWith(ctx context.Context, reg *registry.Registry, opt Opti
 				var f registry.File
 				var fetched bool
 				err := hold(ctx, opt.FileSlot, func() (err error) {
-					f, fetched, err = ensureBlob(ctx, p.up, reg, repo, sha, e, nil)
+					f, fetched, err = p.set.ensureBlob(ctx, p.set.startingAt(p.from.pos), reg, repo, sha, e, nil)
 					return err
 				})
 				mu.Lock()
@@ -408,9 +455,9 @@ feed:
 		Repo:         repo,
 		SHA:          sha,
 		Source:       registry.SourceMirror,
-		Upstream:     p.up.endpoint(),
+		Upstream:     p.Upstream(),
 		UpstreamInfo: p.storedInfo(),
-		Message:      "Mirrored from " + p.up.endpoint(),
+		Message:      "Mirrored from " + p.Upstream(),
 		Files:        files,
 		// A named revision becomes a local ref pointing at the same id, so
 		// "main" keeps working offline: a branch for an upstream branch and
@@ -445,7 +492,7 @@ func (p *Plan) lazyInput(branch string) registry.LazyInput {
 	}
 	return registry.LazyInput{
 		Repo: p.Repo, Branch: branch, SHA: p.Info.SHA, Files: files,
-		Upstream: p.up.endpoint(), UpstreamInfo: p.storedInfo(), Message: "Mirrored from " + p.up.endpoint(),
+		Upstream: p.Upstream(), UpstreamInfo: p.storedInfo(), Message: "Mirrored from " + p.Upstream(),
 	}
 }
 
@@ -478,21 +525,35 @@ func FetchFile(ctx context.Context, up *Upstream, reg *registry.Registry, c regi
 // downloaded reports whether the content came from the upstream now, and
 // not from a blob the registry already stored.
 func FetchFileFollowed(ctx context.Context, up *Upstream, reg *registry.Registry, c registry.Commit, f registry.File, tail *blob.Tail) (downloaded bool, err error) {
+	return FetchFileFrom(ctx, Single(up), reg, c, f, tail)
+}
+
+// FetchFileFrom is FetchFileFollowed from the upstreams: first the one the
+// revision's listing came from (c.Upstream), then the others in order. The
+// content is verified against the digest recorded for the file whichever
+// upstream sends it. Once bytes of a followed download have reached the
+// tail, a failure is final: no other upstream is asked for the rest.
+func FetchFileFrom(ctx context.Context, set *Upstreams, reg *registry.Registry, c registry.Commit, f registry.File, tail *blob.Tail) (downloaded bool, err error) {
 	e := Entry{Path: f.Path, Size: f.Size, OID: f.GitOID}
 	if f.LFS {
 		e.LFSSHA256 = f.SHA256
 	}
-	got, downloaded, err := ensureBlob(ctx, up, reg, c.Key(), c.SHA, e, tail)
+	got, downloaded, err := set.ensureBlob(ctx, set.startingAt(set.Position(c.Upstream)), reg, c.Key(), c.SHA, e, tail)
 	if err != nil {
 		return false, err
 	}
 	return downloaded, reg.Fulfil(ctx, c, f.Path, got.SHA256)
 }
 
+// peekBytes is how much of a followed download is read from an upstream
+// before the bytes are staged, to learn that it is sending the file.
+const peekBytes = 32 << 10
+
 // ensureBlob makes sure one upstream file's bytes are stored, downloading
-// and verifying them only if they are not already present. repo is the
-// repository's key. tail, when not nil, follows the download.
-func ensureBlob(ctx context.Context, up *Upstream, reg *registry.Registry, repo, sha string, e Entry, tail *blob.Tail) (registry.File, bool, error) {
+// and verifying them only if they are not already present, from the
+// upstreams in order. repo is the repository's key. tail, when not nil,
+// follows the download.
+func (s *Upstreams) ensureBlob(ctx context.Context, order []member, reg *registry.Registry, repo, sha string, e Entry, tail *blob.Tail) (registry.File, bool, error) {
 	f := registry.File{Path: e.Path, GitOID: e.OID, LFS: e.LFSSHA256 != ""}
 	want := blob.Expect{Size: e.Size, Tail: tail}
 	if f.LFS {
@@ -529,18 +590,44 @@ func ensureBlob(ctx context.Context, up *Upstream, reg *registry.Registry, repo,
 			return f, false, nil
 		}
 	}
-	// Two things can fail below, and they are told apart: reading from the
-	// upstream (marked by blamedBody) or content that is not what it listed
-	// is the upstream's failure; staging and recording the bytes is ours.
-	body := blamedBody{up.open(ctx, repo, sha, e.Path)}
-	defer func() { _ = body.Close() }()
-	info, err := reg.PutBlob(ctx, body, want)
-	if errors.Is(err, blob.ErrMismatch) {
-		err = blame(err)
-	}
+	// staged is set once bytes of a followed download may have reached the
+	// tail: from then on a failure is not taken to another upstream.
+	staged := false
+	last := order[len(order)-1].pos
+	from, err := s.try(ctx, order, repo+"@"+sha+": "+e.Path, func(error) bool { return staged }, func(m member) error {
+		// Two things can fail below, and they are told apart: reading from
+		// the upstream (marked by blamedBody) or content that is not what
+		// it listed is the upstream's failure; staging and recording the
+		// bytes is ours.
+		more := m.pos != last
+		body := blamedBody{m.up.openFile(ctx, repo, sha, e.Path, more)}
+		defer func() { _ = body.Close() }()
+		var src io.Reader = body
+		if tail != nil && more {
+			// A follower may be sent the bytes as they are staged, so the
+			// upstream has to be sending the file before staging begins: a
+			// failure before the first byte can still go to the next one.
+			buf := make([]byte, peekBytes)
+			n, err := io.ReadAtLeast(body, buf, 1)
+			if err != nil && !errors.Is(err, io.EOF) {
+				return err
+			}
+			src = io.MultiReader(bytes.NewReader(buf[:n]), body)
+		}
+		staged = tail != nil
+		info, err := reg.PutBlob(ctx, src, want)
+		if errors.Is(err, blob.ErrMismatch) {
+			err = blame(err)
+		}
+		if err != nil {
+			return err
+		}
+		f.SHA256, f.Size = info.SHA256, info.Size
+		return nil
+	})
 	if err != nil {
 		return f, false, err
 	}
-	f.SHA256, f.Size = info.SHA256, info.Size
+	s.provided(from.pos, ServedFile)
 	return f, true, nil
 }

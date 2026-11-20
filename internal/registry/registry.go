@@ -42,7 +42,7 @@ var (
 )
 
 // schemaVersion is the database layout this version reads and writes.
-const schemaVersion = 4
+const schemaVersion = 5
 
 const timeLayout = "2006-01-02T15:04:05.000000000Z"
 
@@ -125,6 +125,13 @@ INSERT INTO repos_v3 (id, type, name, upstream, created_at)
   SELECT id, 'model', name, upstream, created_at FROM repos;
 DROP TABLE repos;
 ALTER TABLE repos_v3 RENAME TO repos;
+`
+
+// upstreamSchema is version 5: each revision records the upstream its
+// listing was taken from, now that there can be several (Commit.Upstream).
+// Revisions recorded before it have none, and read as they always did.
+const upstreamSchema = `
+ALTER TABLE commits ADD COLUMN upstream TEXT NOT NULL DEFAULT '';
 `
 
 // stepHook, when not nil, is called after each step of a migration has run
@@ -245,8 +252,9 @@ func ownerOnly(paths ...string) {
 func (r *Registry) Close() error { return r.db.Close() }
 
 // migrate brings the database to schemaVersion. Each step keeps everything
-// the one before it left: versions 1, 2 and 4 only add tables, and version
-// 3 rebuilds one table row for row (typesSchema).
+// the one before it left: versions 1, 2 and 4 only add tables, version 3
+// rebuilds one table row for row (typesSchema), and version 5 adds a column
+// with a default.
 //
 // All the steps and the new version number are one transaction, so an
 // interrupted migration (a crash, a full disk, a failed step) leaves the
@@ -275,6 +283,8 @@ func (r *Registry) migrate(hook stepHook) error {
 		typesSchema,
 		// Version 4 adds the follow list (follow.go).
 		followsSchema,
+		// Version 5 records where each revision came from.
+		upstreamSchema,
 	}
 	// One connection for the whole migration: foreign keys are switched off
 	// on it, which SQLite allows only outside a transaction, so that

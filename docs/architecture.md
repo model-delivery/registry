@@ -114,7 +114,11 @@ the original layout, version 2 adds `pending_files`, version 3 adds a
 repository's type (SQLite cannot change which columns a table is unique
 on, so `repos` is rebuilt, every row copied with its id and made a model),
 and version 4 adds `follows`, the list of repositories kept up to date
-with their upstream (see [Keeping mirrors up to date](#keeping-mirrors-up-to-date)).
+with their upstream (see [Keeping mirrors up to date](#keeping-mirrors-up-to-date)),
+and version 5 adds `commits.upstream`, the upstream each revision's
+listing was taken from (see [Several upstreams](#several-upstreams));
+revisions recorded before it have none, and their repository's `upstream`
+still says where they came from.
 All the steps and the new version number are one transaction, run with
 foreign keys off on that connection (or dropping the old table would
 delete every revision) and checked with `PRAGMA foreign_key_check` before

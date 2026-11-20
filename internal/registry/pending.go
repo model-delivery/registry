@@ -94,7 +94,7 @@ func (r *Registry) CommitLazy(ctx context.Context, in LazyInput) (Commit, error)
 	}
 	if !found {
 		c = Commit{RepoID: repoID, SHA: in.SHA, Message: in.Message, Source: SourceMirror,
-			UpstreamInfo: in.UpstreamInfo, CreatedAt: at}
+			Upstream: in.Upstream, UpstreamInfo: in.UpstreamInfo, CreatedAt: at}
 		c.RepoType, c.Repo = SplitRepoKey(in.Repo)
 		// tree stays empty until the last pending file arrives: it is the
 		// digest of the complete file list, which is not known before then.

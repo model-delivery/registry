@@ -197,6 +197,12 @@ type Commit struct {
 	Parent       string    `json:"parent,omitempty"`
 	Message      string    `json:"message,omitempty"`
 	Source       Source    `json:"source"`
+	// Upstream is the upstream the revision's listing was taken from, as
+	// configured when it was recorded. It is empty for a revision that did
+	// not come from an upstream, and for one recorded before the registry
+	// kept it (schema version 5); the repository's Upstream then says where
+	// it came from.
+	Upstream     string    `json:"upstream,omitempty"`
 	UpstreamInfo string    `json:"-"`
 	CreatedAt    time.Time `json:"created_at"`
 }
@@ -244,14 +250,14 @@ func treeDigest(sorted []File) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-const commitCols = `SELECT c.id, c.repo_id, r.name, r.type, c.sha, c.parent, c.message, c.source, c.upstream_info, c.created_at
+const commitCols = `SELECT c.id, c.repo_id, r.name, r.type, c.sha, c.parent, c.message, c.source, c.upstream, c.upstream_info, c.created_at
 	FROM commits c JOIN repos r ON r.id = c.repo_id`
 
 type rowScanner interface{ Scan(...any) error }
 
 func scanCommit(row rowScanner, c *Commit) (bool, error) {
 	var created string
-	err := row.Scan(&c.ID, &c.RepoID, &c.Repo, &c.RepoType, &c.SHA, &c.Parent, &c.Message, &c.Source, &c.UpstreamInfo, &created)
+	err := row.Scan(&c.ID, &c.RepoID, &c.Repo, &c.RepoType, &c.SHA, &c.Parent, &c.Message, &c.Source, &c.Upstream, &c.UpstreamInfo, &created)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -414,7 +420,7 @@ type CommitSummary struct {
 
 // Commits lists a repository's revisions, newest first.
 func (r *Registry) Commits(ctx context.Context, repo Repo) ([]CommitSummary, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT c.id, c.repo_id, r.name, r.type, c.sha, c.parent, c.message, c.source, c.upstream_info, c.created_at,
+	rows, err := r.db.QueryContext(ctx, `SELECT c.id, c.repo_id, r.name, r.type, c.sha, c.parent, c.message, c.source, c.upstream, c.upstream_info, c.created_at,
 		(SELECT COUNT(*) FROM files f WHERE f.commit_id = c.id) + (SELECT COUNT(*) FROM pending_files p WHERE p.commit_id = c.id),
 		(SELECT COALESCE(SUM(size), 0) FROM files f WHERE f.commit_id = c.id) + (SELECT COALESCE(SUM(size), 0) FROM pending_files p WHERE p.commit_id = c.id)
 		FROM commits c JOIN repos r ON r.id = c.repo_id WHERE c.repo_id = ? ORDER BY c.id DESC`, repo.ID)
@@ -426,7 +432,7 @@ func (r *Registry) Commits(ctx context.Context, repo Repo) ([]CommitSummary, err
 	for rows.Next() {
 		var s CommitSummary
 		var created string
-		if err := rows.Scan(&s.ID, &s.RepoID, &s.Repo, &s.RepoType, &s.SHA, &s.Parent, &s.Message, &s.Source, &s.UpstreamInfo, &created, &s.Files, &s.Bytes); err != nil {
+		if err := rows.Scan(&s.ID, &s.RepoID, &s.Repo, &s.RepoType, &s.SHA, &s.Parent, &s.Message, &s.Source, &s.Upstream, &s.UpstreamInfo, &created, &s.Files, &s.Bytes); err != nil {
 			return nil, err
 		}
 		if s.CreatedAt, err = parseTime(created); err != nil {

@@ -1075,6 +1075,13 @@ reserves the namespace `datasets`: a model already in it, say
 but takes no new revisions; push its content to another name to keep
 working on it.
 
+The version that added several upstreams (schema version 5) adds a
+column to the table of revisions, so that each one records the upstream
+it came from. Nothing else changes, and revisions already stored read as
+before. As with every schema change, the previous version refuses to open
+the upgraded data directory, so take a backup before upgrading if you
+might go back.
+
 ## Limits
 
 - Run one server per data directory. Two processes against the same

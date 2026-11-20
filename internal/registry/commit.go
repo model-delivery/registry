@@ -131,7 +131,7 @@ func (r *Registry) Commit(ctx context.Context, in CommitInput) (Commit, error) {
 	tree := treeDigest(files)
 
 	c := Commit{RepoID: repoID, Parent: parent.sha, Message: in.Message, Source: in.Source,
-		UpstreamInfo: in.UpstreamInfo, CreatedAt: at}
+		Upstream: in.Upstream, UpstreamInfo: in.UpstreamInfo, CreatedAt: at}
 	c.RepoType, c.Repo = SplitRepoKey(in.Repo)
 	c.SHA = in.SHA
 	switch {
@@ -336,9 +336,9 @@ func recordRevision(ctx context.Context, tx dbtx, c Commit, tree string, files [
 
 func insertCommit(ctx context.Context, tx dbtx, c Commit, tree, now string) (int64, error) {
 	res, err := tx.ExecContext(ctx,
-		`INSERT INTO commits (repo_id, sha, parent, tree, message, source, upstream_info, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		c.RepoID, c.SHA, c.Parent, tree, c.Message, c.Source, c.UpstreamInfo, now)
+		`INSERT INTO commits (repo_id, sha, parent, tree, message, source, upstream, upstream_info, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		c.RepoID, c.SHA, c.Parent, tree, c.Message, c.Source, c.Upstream, c.UpstreamInfo, now)
 	if err != nil {
 		return 0, err
 	}

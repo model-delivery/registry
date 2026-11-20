@@ -587,6 +587,9 @@ const (
 	RefConflict        = "conflict"
 	RefDeletedUpstream = "deleted_upstream"
 	RefFailed          = "failed"
+	// RefHeld: with several upstreams, a branch that came from an upstream
+	// earlier in the list than the one that answered stays where it is.
+	RefHeld = "held"
 )
 
 // RefResult is what a mirror of every ref, or a sync, did with one ref.

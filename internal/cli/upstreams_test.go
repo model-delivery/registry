@@ -4,6 +4,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -163,5 +164,24 @@ func TestUpstreamsCommand(t *testing.T) {
 	}
 	if code, _, errOut := f.run(t, read, "upstreams"); code == 0 || !strings.Contains(errOut, "permission") {
 		t.Fatalf("a read token: code %d, %s", code, errOut)
+	}
+}
+
+// A branch held because a later upstream answered is counted and
+// explained, like the other refs that were left as they were.
+func TestHeldRefsAreReported(t *testing.T) {
+	t.Parallel()
+	refs := []client.RefResult{
+		{Name: "main", Kind: "branch", Outcome: client.RefHeld, SHA: "b", Previous: "a", Detail: "the branch came from upstream 1"},
+		{Name: "v1", Kind: "tag", Outcome: client.RefMirrored, SHA: "c"},
+	}
+	if got := refCounts(refs); got != "1 mirrored, 1 held" {
+		t.Fatalf("refCounts = %q", got)
+	}
+	var stdout, stderr bytes.Buffer
+	c := &command{e: &env{stdout: &stdout, stderr: &stderr}}
+	c.printRefs(refs)
+	if !strings.Contains(stdout.String(), "held") || !strings.Contains(stderr.String(), "Warning: branch main: the branch came from upstream 1") {
+		t.Fatalf("stdout:\n%s\nstderr:\n%s", stdout.String(), stderr.String())
 	}
 }

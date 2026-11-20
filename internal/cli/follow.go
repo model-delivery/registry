@@ -67,7 +67,7 @@ func (c *command) printRefs(refs []client.RefResult) {
 	_ = tw.Flush()
 	for _, r := range refs {
 		switch r.Outcome {
-		case client.RefTagMoved, client.RefConflict, client.RefDeletedUpstream:
+		case client.RefTagMoved, client.RefConflict, client.RefDeletedUpstream, client.RefHeld:
 			c.warn(fmt.Sprintf("%s %s: %s", r.Kind, r.Name, r.Detail))
 		case client.RefFailed:
 			fmt.Fprintf(c.e.stderr, "Failed: %s %s: %s\n", r.Kind, r.Name, r.Detail)
@@ -82,7 +82,7 @@ func refCounts(refs []client.RefResult) string {
 		counts[r.Outcome]++
 	}
 	var parts []string
-	for _, o := range []string{client.RefMirrored, client.RefUnchanged, client.RefTagMoved, client.RefConflict, client.RefDeletedUpstream, client.RefFailed} {
+	for _, o := range []string{client.RefMirrored, client.RefUnchanged, client.RefTagMoved, client.RefConflict, client.RefDeletedUpstream, client.RefHeld, client.RefFailed} {
 		if counts[o] > 0 {
 			parts = append(parts, fmt.Sprintf("%d %s", counts[o], strings.ReplaceAll(o, "_", " ")))
 		}

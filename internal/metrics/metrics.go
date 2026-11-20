@@ -282,9 +282,16 @@ type Gauge struct{ s *series }
 
 // Gauge makes a gauge. Every series is written from the start, at zero.
 func (s *Set) Gauge(name, help string, labels ...Label) *GaugeVec {
-	f := s.add(name, help, kindGauge, nil, labels)
-	f.all()
-	return &GaugeVec{f}
+	v := s.SparseGauge(name, help, labels...)
+	v.f.all()
+	return v
+}
+
+// SparseGauge makes a gauge whose series are written only once they have
+// been asked for with With, as SparseCounter does for a counter. The
+// series it can have are still only those its labels declare.
+func (s *Set) SparseGauge(name, help string, labels ...Label) *GaugeVec {
+	return &GaugeVec{s.add(name, help, kindGauge, nil, labels)}
 }
 
 // With returns the series with these label values; see CounterVec.With.

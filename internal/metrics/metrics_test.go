@@ -380,3 +380,22 @@ func TestConcurrentCounting(t *testing.T) {
 		}
 	}
 }
+
+// A sparse gauge writes a series only once it has been asked for, and
+// only of the values its labels declare.
+func TestSparseGauge(t *testing.T) {
+	t.Parallel()
+	s := New()
+	g := s.SparseGauge("app_state", "A state.", L("slot", "1", "2", "3"))
+	if out := written(t, s); !strings.Contains(out, "# TYPE app_state gauge") || strings.Contains(out, "app_state{") {
+		t.Fatalf("before any series was asked for:\n%s", out)
+	}
+	g.With("2").Set(7)
+	if g.With("4") != nil {
+		t.Fatal("an undeclared value made a series")
+	}
+	out := written(t, s)
+	if !strings.Contains(out, `app_state{slot="2"} 7`) || strings.Contains(out, `slot="1"`) || strings.Contains(out, `slot="3"`) {
+		t.Fatalf("after one series was set:\n%s", out)
+	}
+}

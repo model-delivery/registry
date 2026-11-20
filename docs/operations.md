@@ -974,6 +974,13 @@ not what it holds, and it does not grow with the number of models.
 | `modelregistry_sync_fetched_bytes_total` | counter | | Bytes downloaded from the upstream by checks. |
 | `modelregistry_followed_repositories` | gauge | | Repositories on the follow list. |
 | `modelregistry_sync_oldest_success_age_seconds` | gauge | | Seconds since the followed repository that has gone longest without a successful check last had one (or was followed, if it never has); `0` when none is followed. |
+| `modelregistry_upstream_requests_total` | counter | `upstream` | Attempts at each upstream: a revision's listing, a repository's refs or a file asked of it (redirects and the pages of one listing are one attempt). `upstream` is the upstream's place in the list, `1` to `8`, never its address. The upstream metrics have series only when [several upstreams](#several-upstreams) are configured. |
+| `modelregistry_upstream_skipped_total` | counter | `upstream` | Attempts not made because the upstream's breaker was open: the next upstream was asked instead. |
+| `modelregistry_upstream_failures_total` | counter | `upstream`, `cause` | Attempts that failed: `unavailable` (unreachable, or it answered `5xx` or `429`; only this opens the breaker), `auth` (it refused access), `unsafe` (it pointed at an address the registry does not follow), `invalid` (an answer that could not be used), `verification` (content that did not match its digest). "Not found" is an answer, not a failure. |
+| `modelregistry_upstream_served_total` | counter | `upstream`, `what` | What each upstream provided: `listing` (a revision's listing or a repository's refs) or `file`. |
+| `modelregistry_upstream_breaker_state` | gauge | `upstream` | Each upstream's breaker: `0` closed, `1` half-open (the next request tries it), `2` open (skipped). |
+| `modelregistry_upstream_last_success_timestamp_seconds` | gauge | `upstream` | When the upstream last answered, with what was asked for or "not found" (Unix time); `0` if it has not since the server started. |
+| `modelregistry_upstream_last_failure_timestamp_seconds` | gauge | `upstream` | When an attempt at it last failed (Unix time); `0` if none has. |
 | `modelregistry_repositories` | gauge | | Repositories held. |
 | `modelregistry_revisions` | gauge | | Revisions recorded, over all repositories. |
 | `modelregistry_storage_blobs` | gauge | `backend` | Stored files, each distinct content once. `backend` is `filesystem` or `s3` (`other` is never seen outside tests). |
@@ -1026,7 +1033,20 @@ groups:
       - alert: RegistryMirrorNotSyncing
         expr: modelregistry_sync_oldest_success_age_seconds > 3 * 3600
         for: 10m
+      # With several upstreams: the first one (the preferred one) has been
+      # failing for ten minutes, and the others are carrying the load. It
+      # has failed since it last answered, and has not answered for 10m.
+      - alert: RegistryFirstUpstreamFailing
+        expr: |
+          modelregistry_upstream_last_failure_timestamp_seconds{upstream="1"}
+            > modelregistry_upstream_last_success_timestamp_seconds{upstream="1"}
+          and time() - modelregistry_upstream_last_success_timestamp_seconds{upstream="1"} > 600
+        for: 5m
 ```
+
+The first upstream alert stays quiet while nothing asks the upstream at
+all; `modelregistry_upstream_breaker_state{upstream="1"} == 2` held for
+ten minutes says the same thing while requests are arriving.
 
 Three more that cost nothing to add: `modelregistry_verify_last_run_blobs{status!="ok"} > 0`
 (a verify run found damage), `increase(modelregistry_pullthrough_fetches_total{outcome="local"}[15m]) > 0`

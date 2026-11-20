@@ -136,10 +136,11 @@ func TestBusyIsAnswered503WithRetryAfter(t *testing.T) {
 
 func TestOverlongNamesAreNeitherLookedUpNorRemembered(t *testing.T) {
 	t.Parallel()
-	p := newPuller(nil, func() *mirror.Upstream {
+	upstream := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		t.Error("the upstream was contacted")
-		return &mirror.Upstream{}
-	}, nil, 0, slog.New(slog.DiscardHandler))
+	}))
+	t.Cleanup(upstream.Close)
+	p := newPuller(nil, mirror.Single(&mirror.Upstream{Endpoint: upstream.URL}), nil, 0, slog.New(slog.DiscardHandler))
 	_, err := p.ensure(context.Background(), "acme/tiny", strings.Repeat("x", maxPullKey))
 	if !errors.Is(err, mirror.ErrUpstreamNotFound) {
 		t.Fatalf("got %v, want ErrUpstreamNotFound", err)

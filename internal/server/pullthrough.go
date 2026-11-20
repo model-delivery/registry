@@ -111,9 +111,10 @@ const (
 )
 
 type puller struct {
-	reg      *registry.Registry
-	upstream func() *mirror.Upstream
-	allow    []string
+	reg *registry.Registry
+	// upstreams is the server's, asked in order (mirror.Upstreams).
+	upstreams *mirror.Upstreams
+	allow     []string
 	// maxFileBytes is the largest file fetched on demand; 0 means no limit.
 	maxFileBytes int64
 	// stream sends a file to the clients waiting for it while it is being
@@ -188,9 +189,9 @@ func (j *pullJob[T]) wait(ctx context.Context) (T, error) {
 
 // newPuller builds a coordinator whose jobs run until they finish. The
 // server gives it its own lifetime and clock (see New).
-func newPuller(reg *registry.Registry, upstream func() *mirror.Upstream, allow []string, maxFileBytes int64, log *slog.Logger) *puller {
+func newPuller(reg *registry.Registry, upstreams *mirror.Upstreams, allow []string, maxFileBytes int64, log *slog.Logger) *puller {
 	return &puller{
-		reg: reg, upstream: upstream, allow: allow, maxFileBytes: maxFileBytes, log: log,
+		reg: reg, upstreams: upstreams, allow: allow, maxFileBytes: maxFileBytes, log: log,
 		ctx: context.Background(), now: time.Now,
 		fileJobs: map[string]*pullJob[struct{}]{}, listingJobs: map[string]*pullJob[string]{},
 		misses: map[string]time.Time{}, distrusted: map[string]struct{}{},
@@ -381,7 +382,7 @@ func (p *puller) ensure(ctx context.Context, repo, rev string) (string, error) {
 		if c, err := p.reg.Resolve(ctx, repo, rev); err == nil {
 			return c.Key(), nil
 		}
-		plan, err := mirror.Prepare(ctx, p.upstream(), repo, rev)
+		plan, err := mirror.PrepareFrom(ctx, p.upstreams, repo, rev)
 		if err != nil {
 			if errors.Is(err, mirror.ErrUpstreamNotFound) {
 				p.mu.Lock()
@@ -409,7 +410,7 @@ func (p *puller) ensure(ctx context.Context, repo, rev string) (string, error) {
 		}
 		p.m.recorded.Inc()
 		p.log.Info("pull-through recorded a revision; its files are fetched on demand", "repo", c.Key(), "revision", rev,
-			"sha", c.SHA, "files", len(plan.Entries), "bytes", plan.Bytes())
+			"sha", c.SHA, "files", len(plan.Entries), "bytes", plan.Bytes(), "upstream", plan.UpstreamPosition())
 		return c.Key(), nil
 	})
 }
@@ -455,7 +456,7 @@ func (p *puller) fetchFile(ctx context.Context, c registry.Commit, f registry.Fi
 	}
 	return joinJob(p, p.fileJobs, p.slots, c.Key()+"@"+c.SHA+":"+f.Path, job, func(ctx context.Context) (struct{}, error) {
 		started := p.now()
-		downloaded, err := mirror.FetchFileFollowed(ctx, p.upstream(), p.reg, c, f, job.tail)
+		downloaded, err := mirror.FetchFileFrom(ctx, p.upstreams, p.reg, c, f, job.tail)
 		if err != nil {
 			p.log.Warn("pull-through could not fetch a file", "repo", c.Key(), "sha", c.SHA, "path", f.Path, "error", err)
 			return struct{}{}, err

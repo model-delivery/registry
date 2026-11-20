@@ -35,6 +35,12 @@ type Config struct {
 	// arbitrary hosts.
 	Upstream      string
 	UpstreamToken string
+	// Upstreams, when not empty, is the hubs mirrored from, in the order
+	// they are tried (mirror.Upstreams has the rules), each with its own
+	// token, and Upstream and UpstreamToken are not used. Like Upstream it
+	// comes from the operator, never from a request. New panics if it is
+	// not a list mirror.NewUpstreams accepts; check it with that first.
+	Upstreams []UpstreamConfig
 	// RedirectDownloads answers file requests with a redirect to a signed
 	// URL on the object store instead of streaming the bytes through the
 	// registry. It only has an effect when the storage backend can sign
@@ -91,6 +97,13 @@ type Config struct {
 	Logger  *slog.Logger
 }
 
+// UpstreamConfig is one upstream: its address, and the token sent to that
+// address and nowhere else.
+type UpstreamConfig struct {
+	URL   string
+	Token string
+}
+
 // Server is the registry's HTTP handler, together with the work it does on
 // its own account: pull-through fetches, which outlive the requests that
 // start them. Call Shutdown before closing the registry.
@@ -99,6 +112,9 @@ type Server struct {
 	cfg    Config
 	log    *slog.Logger
 	puller *puller // nil unless pull-through caching is on
+	// upstreams is the configured upstreams, in order, with what is
+	// remembered about each for as long as the server runs.
+	upstreams *mirror.Upstreams
 	// syncer checks followed repositories against their upstream, on the
 	// schedule and when asked (sync.go).
 	syncer  *syncer
@@ -127,16 +143,20 @@ func New(reg *registry.Registry, cfg Config) *Server {
 	if cfg.Upstream == "" {
 		cfg.Upstream = mirror.DefaultEndpoint
 	}
+	if len(cfg.Upstreams) == 0 {
+		cfg.Upstreams = []UpstreamConfig{{URL: cfg.Upstream, Token: cfg.UpstreamToken}}
+	}
 	// The server's lifetime: from here until Shutdown. Background work is
 	// started on it, never on a request's context and never on none.
 	lifetime, stop := context.WithCancel(context.Background())
 	s := &Server{reg: reg, cfg: cfg, log: cfg.Logger, stop: stop, uploadKey: newUploadKey()}
 	s.m.declare(cfg.Version, s.now())
+	s.upstreams = s.newUpstreams()
 	// Pull-through fetches and syncs take turns at the same upstream slots,
 	// so that together they never ask more of the upstream than the limits.
 	slots := newUpstreamSlots()
 	if cfg.PullThrough {
-		s.puller = newPuller(reg, s.upstream, cfg.PullThroughAllow, cfg.PullThroughMaxFileBytes, cfg.Logger)
+		s.puller = newPuller(reg, s.upstreams, cfg.PullThroughAllow, cfg.PullThroughMaxFileBytes, cfg.Logger)
 		s.puller.ctx, s.puller.now = lifetime, s.now
 		s.puller.stream = !cfg.PullThroughNoStream
 		s.puller.m = s.m.pull
@@ -190,6 +210,10 @@ func New(reg *registry.Registry, cfg Config) *Server {
 	handle("PUT /api/v1/blobs/{sha256}", api(registry.RoleWrite, s.apiPutBlob))
 	handle("POST /api/v1/mirror", api(registry.RoleWrite, s.apiMirror))
 	handle("GET /api/v1/stats", api(registry.RoleRead, s.apiStats))
+	// Admin: it names the configured upstreams, which can be internal
+	// hosts, and how each is failing, which is the operator's business.
+	// The metrics give each one's health by position at read.
+	handle("GET /api/v1/upstreams", api(registry.RoleAdmin, s.apiUpstreams))
 	handle("POST /api/v1/gc", api(registry.RoleAdmin, s.apiGC))
 	handle("POST /api/v1/verify", api(registry.RoleAdmin, s.apiVerify))
 	handle("GET /api/v1/backups", api(registry.RoleAdmin, s.apiListBackups))
@@ -417,9 +441,19 @@ func splitPath(escaped string) ([]string, bool) {
 	return parts, true
 }
 
-// upstream is the hub this registry mirrors from, with the operator's token.
-func (s *Server) upstream() *mirror.Upstream {
-	return &mirror.Upstream{Endpoint: s.cfg.Upstream, Token: s.cfg.UpstreamToken, Client: s.cfg.UpstreamClient, Log: s.log}
+// newUpstreams makes the list of upstreams the configuration names, on
+// the server's clock, counted in its metrics.
+func (s *Server) newUpstreams() *mirror.Upstreams {
+	list := make([]*mirror.Upstream, len(s.cfg.Upstreams))
+	for i, u := range s.cfg.Upstreams {
+		list[i] = &mirror.Upstream{Endpoint: u.URL, Token: u.Token, Client: s.cfg.UpstreamClient, Log: s.log}
+	}
+	set, err := mirror.NewUpstreams(list, s.now, &s.m.upstream)
+	if err != nil {
+		panic(fmt.Sprintf("server: the upstreams are not a list the registry can use: %v", err))
+	}
+	s.m.declareUpstreams(set.Len())
+	return set
 }
 
 // isHTTPS reports whether the client reached the server over HTTPS, either

@@ -89,8 +89,12 @@ distinct file once.
 Returns the repository's `name`, `upstream` (if it was mirrored) and
 `created_at`, with its `refs` (`name`, `kind` of `branch` or `tag`, `sha`,
 `updated_at`) and its `revisions`, newest first (`repo`, `sha`, `parent`,
-`message`, `source` of `push` or `mirror`, `files`, `bytes`, `created_at`;
-`parent` and `message` are absent when empty).
+`message`, `source` of `push` or `mirror`, `upstream`, `files`, `bytes`,
+`created_at`; `parent`, `message` and `upstream` are absent when empty).
+A repository's `upstream` is where its latest revision from upstream came
+from; a revision's `upstream` is the upstream its listing was taken from,
+and is absent for a revision that was pushed or that was recorded by
+v0.5.0 or earlier, which kept only the repository's.
 
 ### Inspect a revision
 
@@ -233,7 +237,7 @@ curl -N -X POST -H "Authorization: Bearer $T" -H "Content-Type: application/json
 | `type` | `dataset` to mirror a dataset; `model` (the default) for a model. Anything else is refused with `400`. |
 | `revision` | Branch, tag or revision id. Default `main`. |
 | `all_refs` | `true` to mirror every branch and tag instead of one revision; see [below](#every-branch-and-tag). |
-| `upstream_token` | Token for the upstream hub, for private or gated repositories. Used for this request only and not stored. |
+| `upstream_token` | Token for the upstream hub, for private or gated repositories. Used for this request only and not stored. With [several upstreams](operations.md#several-upstreams) it stands in for the first upstream's token and is sent to the first upstream only; the others are asked with their own. |
 
 If the upstream cannot provide the revision, the response is an ordinary
 error: `404` for a repository or revision it does not have, `502` when it
@@ -259,6 +263,13 @@ dropping). When the registry itself could not store the revision, it says
 so and no more; the reason is in the server's log.
 
 The upstream hub itself is fixed by the server's `--upstream` setting.
+With several upstreams configured they are tried in order and the first
+that has the revision provides its listing (see
+[operations.md](operations.md#several-upstreams)); a file that upstream
+cannot send comes from the next that has the revision. When none can
+provide it, the error names each upstream by its place and host with what
+it answered, and its status is the most useful of the answers: `404` only
+if every upstream said "not found", `502` otherwise.
 
 ### Every branch and tag
 
@@ -287,6 +298,7 @@ result in `refs`:
 | `tag_moved` | The upstream's tag names another revision than the registry's. Tags never move here, so the registry's tag stays; `previous` is where it is, `sha` where the upstream's is. |
 | `conflict` | The name is a branch on one side and a tag on the other, or the upstream has both a branch and a tag of that name (the branch is mirrored). The registry's ref is left as it is. |
 | `deleted_upstream` | The registry has the ref and the upstream no longer does. It stays. |
+| `held` | With several upstreams: the registry's branch came from an upstream earlier in the list than the one that answered (the earlier ones could not be reached, or no longer have the repository), and that one points it elsewhere or does not have it. The branch stays until an upstream at least as early as its own answers; `detail` names both. |
 | `failed` | The ref could not be mirrored, and nothing of it was recorded; `detail` says why, by the same rule as an `error` line. The other refs are not affected. |
 
 A `done` line means the run finished; look at each ref's `outcome` for
@@ -346,7 +358,36 @@ answer, content that did not match its digest, a followed branch the
 upstream no longer has) or `500` (the registry's own), with the same
 document and the reason in `error`; it is also recorded in the entry's
 `last_error`. A tag that moved upstream, or a ref deleted upstream, is not
-a failure: it is reported in `refs` and left as it is.
+a failure: it is reported in `refs` and left as it is, and so is a branch
+`held` because a later upstream answered.
+
+## Upstreams
+
+`GET /api/v1/upstreams` (admin)
+
+The configured upstreams, in the order they are tried, and how each has
+been doing since the server started. No token is ever returned; `token`
+says only whether one is configured.
+
+```json
+{"upstreams": [
+  {"position": 1, "url": "https://huggingface.co", "token": true, "breaker": "open",
+   "last_success": "...", "last_failure": "...", "last_failure_cause": "unavailable", "last_failure_reason": "it answered 503"},
+  {"position": 2, "url": "https://models.example.com", "token": false, "breaker": "closed", "last_success": "..."}
+]}
+```
+
+`breaker` is `closed` (the upstream is asked), `open` (it has been
+failing and is skipped for a while) or `half_open` (the next request tries
+it); with one upstream it is always `closed`. `last_success` is when it
+last answered, with what was asked for or with "not found";
+`last_failure` when an attempt at it last failed, with the cause
+(`unavailable`, `auth`, `unsafe`, `invalid`, `verification`, as in the
+metrics) and a reason that names no repository. A time is absent until it
+has happened. A password written in an upstream's address is masked. See
+[operations.md](operations.md#several-upstreams). It is `admin` because it
+names the upstreams, which can be internal hosts; the per-upstream
+metrics, at `read`, give the same health by position only.
 
 ## Tokens
 

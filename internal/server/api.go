@@ -309,9 +309,11 @@ func (s *Server) apiMirror(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	up := s.upstream()
+	// A token the request supplies stands in for the first upstream's own,
+	// and goes to that upstream only; the others are asked with theirs.
+	up := s.upstreams
 	if req.UpstreamToken != "" {
-		up.Token = req.UpstreamToken
+		up = up.WithFirstToken(req.UpstreamToken)
 	}
 	if req.AllRefs {
 		s.mirrorAllRefs(w, r, up, registry.RepoKey(typ, req.Repo), req.Revision)
@@ -319,7 +321,7 @@ func (s *Server) apiMirror(w http.ResponseWriter, r *http.Request) {
 	}
 	// Resolve upstream before answering, so a wrong name or a missing
 	// token comes back as a proper HTTP error.
-	plan, err := mirror.Prepare(r.Context(), up, registry.RepoKey(typ, req.Repo), req.Revision)
+	plan, err := mirror.PrepareFrom(r.Context(), up, registry.RepoKey(typ, req.Repo), req.Revision)
 	if err != nil {
 		s.fail(w, r, upstreamFailure(err))
 		return
@@ -340,7 +342,7 @@ func (s *Server) apiMirror(w http.ResponseWriter, r *http.Request) {
 	s.m.mirrors.With(outcomeSucceeded).Inc()
 	s.m.mirrorBytes.Add(res.DownloadedBytes)
 	s.m.commits.With(sourceMirror).Inc()
-	s.log.Info("mirror complete", "repo", res.Repo, "sha", res.SHA, "files", res.Files,
+	s.log.Info("mirror complete", "repo", res.Repo, "sha", res.SHA, "files", res.Files, "upstream", plan.UpstreamPosition(),
 		"downloaded_bytes", res.DownloadedBytes, "reused_bytes", res.ReusedBytes, "took", s.now().Sub(started).Round(time.Millisecond))
 }
 
@@ -378,12 +380,12 @@ func (s *Server) mirrorStream(w http.ResponseWriter) (emit func(any), events cha
 // error; after that every ref is reported on a line of its own, and the
 // done line carries them all. A ref that failed is reported there and does
 // not undo the others.
-func (s *Server) mirrorAllRefs(w http.ResponseWriter, r *http.Request, up *mirror.Upstream, key, revision string) {
+func (s *Server) mirrorAllRefs(w http.ResponseWriter, r *http.Request, up *mirror.Upstreams, key, revision string) {
 	if revision != "" {
 		writeError(w, http.StatusBadRequest, "all_refs mirrors every branch and tag; leave revision out")
 		return
 	}
-	listed, err := mirror.ListRefs(r.Context(), up, key, nil)
+	listed, err := mirror.ListRefsFrom(r.Context(), up, key, nil)
 	if err != nil {
 		s.fail(w, r, upstreamFailure(err))
 		return
@@ -391,7 +393,7 @@ func (s *Server) mirrorAllRefs(w http.ResponseWriter, r *http.Request, up *mirro
 	emit, events, done := s.mirrorStream(w)
 	started := s.now()
 	s.m.mirrorsStarted.Inc()
-	res, err := mirror.MirrorRefs(r.Context(), up, s.reg, key, registry.FollowSpec{AllRefs: true}, listed, mirror.Options{
+	res, err := mirror.MirrorRefsFrom(r.Context(), up, s.reg, key, registry.FollowSpec{AllRefs: true}, listed, mirror.Options{
 		Concurrency: mirror.DefaultConcurrency,
 		Progress:    func(e mirror.Event) { events <- e },
 		Describe:    func(err error) string { return s.mirrorFailure(key, "", err) },
@@ -412,7 +414,7 @@ func (s *Server) mirrorAllRefs(w http.ResponseWriter, r *http.Request, up *mirro
 	if res.Changed() {
 		s.m.commits.With(sourceMirror).Inc()
 	}
-	s.log.Info("mirror of every ref complete", "repo", key, "refs", len(res.Refs), "failed", len(res.Failed()),
+	s.log.Info("mirror of every ref complete", "repo", key, "upstream", listed.From, "refs", len(res.Refs), "failed", len(res.Failed()),
 		"downloaded_bytes", res.DownloadedBytes, "reused_bytes", res.ReusedBytes, "took", s.now().Sub(started).Round(time.Millisecond))
 	emit(res.DoneEvent())
 }
@@ -450,6 +452,13 @@ func (s *Server) mirrorFailure(repo, sha string, err error) string {
 	}
 	s.log.Warn("mirror failed", "repo", repo, "sha", sha, "error", err)
 	return err.Error()
+}
+
+// apiUpstreams lists the configured upstreams in the order they are
+// tried, with what is known of each since the server started. No token is
+// shown, only whether one is configured.
+func (s *Server) apiUpstreams(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"upstreams": s.upstreams.Status()})
 }
 
 func (s *Server) apiStats(w http.ResponseWriter, r *http.Request) {

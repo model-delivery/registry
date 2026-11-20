@@ -110,6 +110,10 @@ type serverMetrics struct {
 
 	pull pullMetrics
 
+	// upstream counts what each upstream is asked and does, by its place in
+	// the list (upstreamPositions).
+	upstream upstreamMetrics
+
 	// Checks of followed repositories (sync.go).
 	syncChecks, syncChanges *metrics.Counter
 	syncBytes               *metrics.Counter
@@ -276,6 +280,141 @@ func (m *serverMetrics) declare(version string, started time.Time) {
 	m.verifyRuns = set.Counter("modelregistry_verify_runs_total",
 		"Verify runs since the server started, by outcome: succeeded (every stored file was checked, whatever was found) or failed (the run stopped early).",
 		outcome(outcomeSucceeded, outcomeFailed))
+}
+
+// upstreamPositions is the values of the upstream label: an upstream's
+// place in the configured list, never its address, which could be an
+// internal host and is not the metrics' business. There are as many as
+// mirror.MaxUpstreams.
+var upstreamPositions = []string{"1", "2", "3", "4", "5", "6", "7", "8"}
+
+// The values of the labels of the upstream metrics.
+var (
+	upstreamCauses = []mirror.Cause{mirror.CauseUnavailable, mirror.CauseAuth, mirror.CauseUnsafe, mirror.CauseInvalid, mirror.CauseVerification}
+	upstreamServed = []mirror.Served{mirror.ServedListing, mirror.ServedFile}
+)
+
+// The values of modelregistry_upstream_breaker_state.
+const (
+	breakerClosedValue   = 0
+	breakerHalfOpenValue = 1
+	breakerOpenValue     = 2
+)
+
+// upstreamMetrics is what is counted about each upstream, by its place in
+// the list, from 1: it is the mirror.Observer the server's upstreams report
+// to. Its zero value counts nothing.
+type upstreamMetrics struct {
+	requests, skipped        []*metrics.Counter
+	failures                 []map[mirror.Cause]*metrics.Counter
+	provided                 []map[mirror.Served]*metrics.Counter
+	breaker                  []*metrics.Gauge
+	lastSuccess, lastFailure []*metrics.Gauge
+}
+
+// declareUpstreams makes the metrics of the upstreams, with a series for
+// each of the n configured when there are several. With one upstream they
+// have no series: the pull-through, mirror and sync metrics already say
+// how that one is doing, and a registry configured as before reports what
+// it reported before.
+func (m *serverMetrics) declareUpstreams(n int) {
+	set := m.set
+	positions := metrics.L("upstream", upstreamPositions...)
+	causes := make([]string, len(upstreamCauses))
+	for i, c := range upstreamCauses {
+		causes[i] = string(c)
+	}
+	served := make([]string, len(upstreamServed))
+	for i, w := range upstreamServed {
+		served[i] = string(w)
+	}
+	requests := set.SparseCounter("modelregistry_upstream_requests_total",
+		"Attempts at each upstream, by its place in the list: a revision's listing, a repository's refs, or a file asked of it. Redirects and pages of one listing are one attempt.", positions)
+	skipped := set.SparseCounter("modelregistry_upstream_skipped_total",
+		"Attempts not made at an upstream because its breaker was open: it had been failing, and the next upstream was asked instead.", positions)
+	failures := set.SparseCounter("modelregistry_upstream_failures_total",
+		"Attempts at an upstream that failed, by cause: unavailable (unreachable, or it answered 5xx or 429; only this opens the breaker), auth (it refused access), unsafe (it pointed at an address the registry does not follow), invalid (an answer that could not be used), verification (content that did not match its digest). Not found is not a failure.",
+		positions, metrics.L("cause", causes...))
+	provided := set.SparseCounter("modelregistry_upstream_served_total",
+		"What each upstream provided: listing (a revision's listing, or a repository's refs) or file (a file's content).",
+		positions, metrics.L("what", served...))
+	breaker := set.SparseGauge("modelregistry_upstream_breaker_state",
+		"Each upstream's breaker: 0 closed (it is asked), 1 half-open (the next request tries it), 2 open (it has been failing and is skipped). With one upstream it is always 0.", positions)
+	success := set.SparseGauge("modelregistry_upstream_last_success_timestamp_seconds",
+		"When each upstream last answered, with what was asked for or with not found, in seconds since the Unix epoch; 0 if it has not since the server started.", positions)
+	failure := set.SparseGauge("modelregistry_upstream_last_failure_timestamp_seconds",
+		"When an attempt at each upstream last failed, in seconds since the Unix epoch; 0 if none has since the server started.", positions)
+	if n < 2 {
+		return
+	}
+	u := &m.upstream
+	for _, pos := range upstreamPositions[:n] {
+		u.requests = append(u.requests, requests.With(pos))
+		u.skipped = append(u.skipped, skipped.With(pos))
+		byCause := map[mirror.Cause]*metrics.Counter{}
+		for _, c := range upstreamCauses {
+			byCause[c] = failures.With(pos, string(c))
+		}
+		u.failures = append(u.failures, byCause)
+		byWhat := map[mirror.Served]*metrics.Counter{}
+		for _, w := range upstreamServed {
+			byWhat[w] = provided.With(pos, string(w))
+		}
+		u.provided = append(u.provided, byWhat)
+		u.breaker = append(u.breaker, breaker.With(pos))
+		u.lastSuccess = append(u.lastSuccess, success.With(pos))
+		u.lastFailure = append(u.lastFailure, failure.With(pos))
+	}
+}
+
+// at reports whether pos is a place the metrics have series for.
+func (u *upstreamMetrics) at(pos int) bool { return pos >= 1 && pos <= len(u.requests) }
+
+// Attempted implements mirror.Observer.
+func (u *upstreamMetrics) Attempted(pos int) {
+	if u.at(pos) {
+		u.requests[pos-1].Inc()
+	}
+}
+
+// Skipped implements mirror.Observer.
+func (u *upstreamMetrics) Skipped(pos int) {
+	if u.at(pos) {
+		u.skipped[pos-1].Inc()
+	}
+}
+
+// Failed implements mirror.Observer.
+func (u *upstreamMetrics) Failed(pos int, cause mirror.Cause) {
+	if u.at(pos) {
+		u.failures[pos-1][cause].Inc()
+	}
+}
+
+// Provided implements mirror.Observer.
+func (u *upstreamMetrics) Provided(pos int, what mirror.Served) {
+	if u.at(pos) {
+		u.provided[pos-1][what].Inc()
+	}
+}
+
+// read sets the gauges from what the upstreams remember.
+func (u *upstreamMetrics) read(status []mirror.Status) {
+	for _, st := range status {
+		if !u.at(st.Position) {
+			continue
+		}
+		state := breakerClosedValue
+		switch st.Breaker {
+		case mirror.BreakerHalfOpen:
+			state = breakerHalfOpenValue
+		case mirror.BreakerOpen:
+			state = breakerOpenValue
+		}
+		u.breaker[st.Position-1].Set(float64(state))
+		u.lastSuccess[st.Position-1].Set(unixSeconds(st.LastSuccess))
+		u.lastFailure[st.Position-1].Set(unixSeconds(st.LastFailure))
+	}
 }
 
 // unixSeconds is t as the format writes a time: seconds since the epoch.
@@ -509,6 +648,9 @@ func (s *Server) serveMetrics(w http.ResponseWriter, r *http.Request) {
 // here lists or reads stored files.
 func (s *Server) readGauges(ctx context.Context) {
 	m := &s.m
+	if s.upstreams != nil {
+		m.upstream.read(s.upstreams.Status())
+	}
 	if p := s.puller; p != nil {
 		p.mu.Lock()
 		running, waiting, distrusted := p.running, p.waiting, len(p.distrusted)

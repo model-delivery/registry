@@ -314,6 +314,10 @@ func TestAccessControl(t *testing.T) {
 		{"open: write token verify", open, http.MethodPost, "/api/v1/verify", write, "", 403},
 		{"open: admin verify", open, http.MethodPost, "/api/v1/verify", admin, "", 200},
 		{"open: admin lists tokens", open, http.MethodGet, "/api/v1/tokens", admin, "", 200},
+		{"open: anonymous upstreams", open, http.MethodGet, "/api/v1/upstreams", none, "", 401},
+		{"open: read token upstreams", open, http.MethodGet, "/api/v1/upstreams", read, "", 403},
+		{"open: write token upstreams", open, http.MethodGet, "/api/v1/upstreams", write, "", 403},
+		{"open: admin upstreams", open, http.MethodGet, "/api/v1/upstreams", admin, "", 200},
 
 		// The routes below answer a refusal in a way of their own (a page, a
 		// Hugging Face header) or ask for no role at all. They once checked

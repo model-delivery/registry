@@ -293,7 +293,7 @@ func (y *syncer) run(key string) syncResult {
 		res.Error, cause = y.failure(key, err)
 	}
 	for _, r := range res.Refs {
-		if r.Outcome == mirror.RefTagMoved || r.Outcome == mirror.RefConflict {
+		if r.Outcome == mirror.RefTagMoved || r.Outcome == mirror.RefConflict || r.Outcome == mirror.RefHeld {
 			y.s.log.Warn("sync: a ref was left as it is", "repo", key, "ref", r.Name, "outcome", r.Outcome, "detail", r.Detail)
 		}
 	}
@@ -323,12 +323,12 @@ func (y *syncer) check(key string) (mirror.RefsResult, error) {
 	if err != nil {
 		return mirror.RefsResult{}, err
 	}
-	up := y.s.upstream()
-	listed, err := mirror.ListRefs(y.ctx, up, key, y.listings)
+	up := y.s.upstreams
+	listed, err := mirror.ListRefsFrom(y.ctx, up, key, y.listings)
 	if err != nil {
 		return mirror.RefsResult{}, err
 	}
-	res, err := mirror.MirrorRefs(y.ctx, up, y.s.reg, key, f.Spec(), listed, mirror.Options{
+	res, err := mirror.MirrorRefsFrom(y.ctx, up, y.s.reg, key, f.Spec(), listed, mirror.Options{
 		Concurrency: syncFileConcurrency, FileSlot: y.files, ListingSlot: y.listings,
 		Describe: y.describe,
 	})

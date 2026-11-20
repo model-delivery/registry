@@ -53,6 +53,7 @@ registry you run.
 | `HfApi.get_paths_info` | For a model and for a dataset: files and directories by path. `expand` is ignored |
 | All of the above with `repo_type="dataset"`, and `HfApi.dataset_info` | See [Datasets](#datasets) for exactly which |
 | `snapshot_download` after a sync | A followed model whose upstream `main` moved and was synced: `main` gives the new revision's files and the earlier revision id still gives the earlier files, with the upstream gone (`TestHubClientAfterSync`) |
+| `snapshot_download` with [several upstreams](operations.md#several-upstreams) | Through pull-through, with the first upstream stopped: the model comes from the second, byte for byte (`TestHubClientWithTheFirstUpstreamStopped`). Through a chain, registry B listing registry A and then a hub: with A stopped B serves a model only the hub has, and with the hub stopped a model only A has (`TestHubClientThroughAChainOfRegistries`) |
 
 All of these run with the `hf_xet` package installed, as a default
 installation has it. Downloads are unaffected by it; uploads are covered

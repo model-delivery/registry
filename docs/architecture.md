@@ -27,7 +27,7 @@ be kept in an S3-compatible bucket instead of on local disk.
                              v                                v
         +-------------------------------------+   +------------------------------+
         |  internal/registry                  |   |  internal/mirror             |
-        |  repositories, revisions, refs,     |<--|  reads an upstream hub,      |
+        |  repositories, revisions, refs,     |<--|  reads upstream hubs, in order|
         |  tokens, backups, verify (SQLite)   |   |  verifies, records a revision|
         +-------------------------------------+   +------------------------------+
                              |
@@ -297,21 +297,82 @@ file, and which one depends on how it stores the file:
 Once stored, every file is named and served by the SHA-256 of what was
 actually received, whichever digest it was checked against on arrival.
 
-**Where the upstream can send the registry.** The upstream address is set
-by the operator when the server starts. It is never taken from a request,
-so an API caller cannot make the server fetch from an arbitrary host. The
-upstream's own answers are held to rules as well (`internal/mirror/guard.go`):
+**Where the upstream can send the registry.** The upstream addresses are
+set by the operator when the server starts. They are never taken from a
+request, so an API caller cannot make the server fetch from an arbitrary
+host. Each upstream's own answers are held to rules as well
+(`internal/mirror/guard.go`), and each upstream is held to them on its own,
+as if it were the only one:
 
-- The upstream token is sent to the configured scheme, host and port and
-  nowhere else, not to wherever a redirect leads.
-- The next page of a file listing must be on the configured host.
+- An upstream's token is sent to that upstream's scheme, host and port and
+  nowhere else: not to wherever a redirect leads, and not to another
+  configured upstream.
+- The next page of a file listing must be on the host that sent the first.
 - A redirect to another host is followed, since hubs keep file content on
   separate storage hosts, but not if that host is a loopback, private,
   link-local or unspecified address. The check is made against the
   address the connection is actually opened to, so a host name that
-  resolves to a private address is refused too.
+  resolves to a private address is refused too. A configured upstream's
+  own address is allowed for that upstream only: to a redirect from
+  another upstream it is an address like any other.
 - What the upstream writes in the body of an error answer is logged by the
   server and is not included in the error returned to the client.
+
+## Several upstreams
+
+The operator lists the upstreams in order (`mirror.Upstreams`,
+`internal/mirror/upstreams.go`), and the server keeps one list for its
+lifetime. Every operation that goes upstream takes the list instead of one
+hub: `mirror.PrepareFrom` (a revision's description and listing),
+`mirror.ListRefsFrom` (a repository's branches and tags),
+`mirror.FetchFileFrom` (a pending file) and `mirror.MirrorRefsFrom` (a mirror
+of refs, which a sync runs). The functions that take one `Upstream` are the
+same code with a list of one, and a list of one behaves as the registry did
+with its single upstream: its errors are its own and its breaker never
+opens.
+
+**One attempt, three answers.** For each upstream in order, an attempt
+either succeeds (and nothing later is asked), is answered "not found" (the
+next is asked; the upstream is working), or fails (the failure is recorded
+against the upstream, and the next is asked). A failure of the registry's
+own, or a request given up on, ends the attempts. When every upstream has
+been asked, the error is a `mirror.NoUpstreamError`, whose message names
+each upstream by place and host with what it answered, and which `errors.Is`
+and `errors.As` see as its most useful answer: "not found" only if every
+upstream said so; content that did not match its digest if any sent such;
+otherwise the first upstream failure; a refusal of access when that was the
+worst. The server's error writers then answer it as they would that one
+answer: `404` or `502`.
+
+**Names.** For a branch or tag name, the first upstream that has the
+repository is authoritative: an upstream that has the repository and not
+the name (`X-Error-Code: RevisionNotFound`) ends the search. A revision id
+is asked of every upstream in turn. The listing is taken whole from the
+upstream that answered, and the revision records it in `commits.upstream`
+as well as the repository's `upstream` field.
+
+**Files.** A file is fetched from the upstream that gave the listing, then
+from the others in order, and verified against the recorded digest
+whichever sends it, so a revision's files can come from several upstreams.
+A followed fetch (one clients are sent while it arrives) reads the first
+bytes from an upstream before it starts staging, so a failure before the
+first byte moves to the next upstream; once staging has begun, a failure is
+final, and the serve-while-fetching rules below apply unchanged.
+
+**Breakers.** Each upstream has a breaker with an injectable clock (the
+server's `Config.Now`) and no goroutine: three failures in a row of the
+kind that says it is down open it; an open one is skipped for 30 seconds;
+then one request tries it (half-open) and its outcome closes or reopens it.
+
+**Followed branches.** `MirrorRefsFrom` knows which upstream listed the
+refs. A branch the registry holds moves only when that upstream is the one
+its current revision came from (`commits.upstream`, or the repository's
+`upstream` for a revision recorded before version 5) or one earlier in the
+list; otherwise the ref's outcome is `held` and nothing changes.
+
+**Visibility.** The list reports every attempt to a `mirror.Observer`, which
+the server's metrics implement with the upstream's position as the only
+label, and `GET /api/v1/upstreams` shows each upstream's state.
 
 ## Pull-through caching
 
@@ -456,8 +517,9 @@ refused, by the check `Registry.Follow` makes in its transaction, for the
 reason pull-through never adds to one.
 
 `internal/server/sync.go` checks a followed repository in three steps:
-ask the upstream for its refs (one request), mirror what has moved
-(`mirror.MirrorRefs`, described under [Mirroring](#mirroring)), and record
+ask the upstreams for its refs (one request, to the first that has the
+repository), mirror what has moved (`mirror.MirrorRefsFrom`, described
+under [Mirroring](#mirroring) and [Several upstreams](#several-upstreams)), and record
 how it went against the repository (`Registry.RecordSync`: when, whether
 anything changed, the failure). A check that fails records no revision
 and moves no ref; the failure is attributed as everywhere else, the

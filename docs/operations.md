@@ -11,9 +11,9 @@ all of them:
   variables, since that is how a container or a service unit is configured;
   the flag of the same name does the same (`REGISTRY_BACKUP_INTERVAL` is
   `--backup-interval`, `REGISTRY_S3_BUCKET` is `--s3-bucket`).
-- **Secrets have no flag.** The admin token, the upstream token and the S3
-  keys are read from the environment only, because a command line shows in
-  the process list and in shell history.
+- **Secrets have no flag.** The admin token, the upstream tokens and the
+  S3 keys are read from the environment only, because a command line shows
+  in the process list and in shell history.
 - **A value the server cannot read stops it.** It exits with an error that
   names the setting, instead of starting with something other than what
   you wrote. That includes the on/off settings: `true`, `false`, `1`, `0`,
@@ -264,7 +264,9 @@ modelctl mirror meta-llama/Llama-3.2-1B --upstream-token hf_...
 `modelctl mirror` also picks the token up from `MODELCTL_UPSTREAM_TOKEN`
 or `HF_TOKEN`. The token is sent with that one request and is not stored.
 Alternatively set `REGISTRY_UPSTREAM_TOKEN` on the server to use one token
-for every mirror.
+for every mirror. With [several upstreams](#several-upstreams), each has a
+token of its own, and a token passed to `modelctl mirror` goes to the first
+upstream only.
 
 Once mirrored, the model is governed by your registry's access settings.
 Honour the model's licence and access terms.
@@ -645,6 +647,177 @@ streams the files itself.
 
 Use an `https://` upstream unless the network between the two is yours.
 
+## Several upstreams
+
+`--upstream` (or `REGISTRY_UPSTREAM`) can list more than one hub,
+separated by commas, in the order you prefer them:
+
+```bash
+REGISTRY_UPSTREAM=https://huggingface.co,https://models.example.com
+```
+
+Every operation that goes upstream (`modelctl mirror`, with or without
+`--all-refs` and with a branch, tag or revision id; pull-through listings
+and file fetches; and the checks of followed repositories) asks them in
+that order, for models and datasets alike. When Hugging Face cannot be
+reached, the registry carries on from the second; when that one is
+another Model Delivery registry, the two back each other up. A single
+address, with no comma, means exactly what it always has, and with one
+upstream nothing in this section changes how the registry behaves.
+
+### Tokens
+
+A token is a secret, so it comes from the environment only, and it is
+tied to its upstream by its place in the list:
+
+| Environment | Sent to |
+|---|---|
+| `REGISTRY_UPSTREAM_TOKEN` | the first upstream, as it always was |
+| `REGISTRY_UPSTREAM_TOKEN_2` | the second |
+| `REGISTRY_UPSTREAM_TOKEN_3` ... | the third, and so on |
+
+Each token is sent to the scheme, host and port of its own upstream and
+nowhere else: not to another upstream in the list, not along a redirect,
+and not along a link to the next page of a listing. A numbered token for a
+place the list does not have stops the server at start, with an error
+naming the variable, and so does `REGISTRY_UPSTREAM_TOKEN_1` (the first
+upstream's token has one name). **Tokens follow places, not addresses:
+when you reorder the list, reorder the tokens with it.** The start-up log
+lists the upstreams in order, each with whether it has a token, so a
+mismatch shows there; `modelctl upstreams` shows the same.
+
+A token passed to `modelctl mirror --upstream-token` (the API's
+`upstream_token`) stands in for the first upstream's token for that one
+request, and is sent to the first upstream only. The others are asked
+with their own tokens, if they have one.
+
+### How fallback works
+
+For a revision of a repository, step by step:
+
+1. The upstreams are asked in order. An upstream whose breaker is open
+   (below) is skipped.
+2. An upstream that has the revision answers with its listing, and the
+   listing is taken whole from it. Listings are never merged.
+3. One that does not have it ("not found") is not a failure: the next is
+   asked.
+4. One that fails (it cannot be reached, answers with a server error or
+   `429`, refuses access, sends the registry to an address it does not
+   follow, or sends an answer that cannot be used) has the failure
+   recorded against it, and the next is asked.
+5. Only when every upstream has been asked is the request answered with a
+   failure, and with the most useful one: `404` if every upstream said
+   "not found"; otherwise `502`, with a message that names each upstream
+   by its place and host and what it answered (never a token, never an
+   upstream's error page). When the worst of it was a refusal of access,
+   the message says so.
+
+A failure of the registry's own (a full disk) ends the attempts at once,
+and is a `500` as always.
+
+Once a revision's listing is recorded, each of its files can come from
+any upstream that has that revision: a revision id names the same content
+everywhere, and every file is verified against the digest in the
+recorded listing, whichever upstream sends it. A file is asked of the
+upstream that gave the listing first, then of the others in order. An
+upstream that sends other bytes under the same revision id fails
+verification, and nothing is stored from it.
+
+A file that pull-through is sending to clients while it arrives (see
+[the first download](#the-first-download-of-a-file)) moves to the next
+upstream only if the first fails before sending a byte. Once bytes have
+been sent, a failure is handled as it always was: the response is cut
+off, the file is distrusted, and no other upstream is asked for the rest.
+
+Each upstream keeps the existing time limits (30 seconds to connect, 15
+for TLS, a minute for an answer to begin), so a request waits on each
+upstream at most that long before it asks the next. So that a burst of
+requests does not each wait to find the same upstream down, each upstream
+has a **breaker**: after three failures in a row of the kind that says it
+is down (it could not be reached, or it answered `5xx` or `429`), it is
+*open* and skipped for 30 seconds; then the next request tries it alone
+(*half-open*), and its answer closes the breaker or opens it again. With
+one upstream the breaker never opens.
+
+### When upstreams disagree
+
+A revision id is the same everywhere. A branch or tag name is not: two
+upstreams can point `main` at different revisions. Order is your stated
+preference, and which of two revisions is newer cannot be told safely, so:
+
+- **The first upstream that has the repository decides its names.** A
+  later upstream is asked for a branch or tag only when the earlier ones
+  do not have the repository, or cannot be reached. An upstream that has
+  the repository but not the name settles it: the answer is "not found",
+  and later upstreams are not asked. (An upstream says which of the two
+  it lacks with the `X-Error-Code` header Hugging Face and this registry
+  send; one that does not say is taken not to have the repository.)
+- **A followed branch moves only on the word of the upstream it came
+  from, or of one earlier in the list.** Each revision records which
+  upstream its listing came from. When a check of a followed repository
+  is answered by a later upstream, because the earlier ones are down, that
+  upstream can add branches and tags the registry does not have, but a
+  branch that came from an earlier upstream stays where it is: the check
+  reports it as `held`, which is not a failure, and the branch moves
+  again once its own upstream (or an earlier one) answers. So a branch
+  does not flip back and forth between two upstreams' heads while the
+  first comes and goes. A branch that came from a later upstream, while
+  the first was down, moves to the first's head as soon as the first
+  answers again. Revisions recorded by an earlier version count as coming
+  from the repository's upstream; one from an upstream that is no longer
+  configured holds nothing back.
+
+Tags never move, whichever upstream answers.
+
+### Chaining registries
+
+Two registries can each list the other ahead of Hugging Face, or a site
+registry can list a regional one and then the hub:
+
+```bash
+# registry B: ask A first, then the hub itself
+REGISTRY_UPSTREAM=https://registry-a.example,https://huggingface.co
+REGISTRY_UPSTREAM_TOKEN=md_...        # a read token issued by registry A
+REGISTRY_UPSTREAM_TOKEN_2=hf_...      # a Hugging Face token
+```
+
+With A down, B serves what the hub has; with the hub down, B serves what
+A has. Every copy is verified against the digests in the listing, so a
+registry in the chain cannot hand on bytes other than the ones the
+listing names. Avoid a cycle in which each registry asks only the other
+and nothing else: a revision neither holds is then looked for back and
+forth until one of them gives up.
+
+### What it does not do
+
+- It does not merge listings, or pick the newer of two branches.
+- It does not move to another upstream in the middle of a file already
+  being sent to a client.
+- It does not spread load: the first upstream that answers takes every
+  request, and the others are asked only when it does not have what is
+  asked for, or fails.
+- It does not remember which upstream has which repository, beyond the
+  provenance of the revisions it recorded and its breakers, which last
+  until a restart.
+
+### Seeing how they are doing
+
+`modelctl upstreams` (the `admin` role; `GET /api/v1/upstreams`) lists the
+upstreams in order, each with whether it has a token, its breaker, and
+when it last answered and last failed, with the cause:
+
+```text
+#  UPSTREAM                    TOKEN  BREAKER  LAST SUCCESS      LAST FAILURE
+1  https://huggingface.co      yes    open     2026-11-20 09:12  2026-11-20 09:40: it answered 503 (unavailable)
+2  https://models.example.com  no     closed   2026-11-20 09:41  -
+```
+
+With several upstreams the metrics count each by its place in the list
+(the `upstream` metrics, under [Monitoring](#monitoring)), and the
+alerts there include one for the first upstream failing for ten minutes.
+A revision's `upstream` field in the API says which upstream it came
+from.
+
 ## Backup and restore
 
 There are two things to protect:
@@ -919,7 +1092,8 @@ scrape_configs:
 **What the metrics never say.** No label is taken from a request: there
 is no repository, revision, file path, token name or client address
 anywhere in the output. Labels have a few fixed values each (a class of
-route, a method, a class of status, an outcome, the storage backend), so
+route, a method, a class of status, an outcome, the storage backend, an
+upstream's place in the list, never its address), so
 the output tells a reader how much the registry holds and how busy it is,
 not what it holds, and it does not grow with the number of models.
 

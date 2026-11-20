@@ -51,8 +51,9 @@ These sit in front of Hugging Face and keep what passes through.
   cached, cache clean-up policies and download monitoring.
 
   Choose it if you want a cache spread over several cooperating nodes
-  today. Model Delivery is one server; several upstreams are on the
-  roadmap.
+  today. Model Delivery is one server. It can list several upstreams,
+  tried in order, another Model Delivery registry among them, so that
+  registries back each other up, but they do not share one cache.
 
 ## Self-hosted hubs
 

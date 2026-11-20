@@ -725,6 +725,39 @@ func (c *Client) ListFollows(ctx context.Context) (FollowList, error) {
 	return out, err
 }
 
+// UpstreamStatus is one of the registry's upstreams and how it has been
+// doing since the server started. No token is ever part of it.
+type UpstreamStatus struct {
+	// Position is its place in the order upstreams are tried, from 1.
+	Position int    `json:"position"`
+	URL      string `json:"url"`
+	// Token says whether a token is configured for it.
+	Token bool `json:"token"`
+	// Breaker is closed (it is asked), open (it has been failing and is
+	// skipped) or half_open (the next request tries it).
+	Breaker string `json:"breaker"`
+	// The times are zero until each has happened.
+	LastSuccess       time.Time `json:"last_success"`
+	LastFailure       time.Time `json:"last_failure"`
+	LastFailureCause  string    `json:"last_failure_cause"`
+	LastFailureReason string    `json:"last_failure_reason"`
+}
+
+// UpstreamList is the registry's upstreams, in the order they are tried.
+type UpstreamList struct {
+	Upstreams []UpstreamStatus `json:"upstreams"`
+	Raw       json.RawMessage  `json:"-"`
+}
+
+// Upstreams lists the registry's upstreams and the state of each. It needs
+// the admin role.
+func (c *Client) Upstreams(ctx context.Context) (UpstreamList, error) {
+	var out UpstreamList
+	raw, err := c.document(ctx, http.MethodGet, "/api/v1/upstreams", nil, &out)
+	out.Raw = raw
+	return out, err
+}
+
 // SyncResult is what a check of a followed repository did.
 type SyncResult struct {
 	Name            string          `json:"name"`

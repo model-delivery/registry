@@ -38,6 +38,7 @@ Client:
                                       (--all-refs: every branch and tag; --follow: keep it up to date)
   modelctl follow list|stop           show or stop what the registry keeps up to date
   modelctl sync <repo>|--all          check followed repositories against the upstream now
+  modelctl upstreams                  show the upstreams, in the order they are tried, and how each is doing
   modelctl push <dir> <repo>          upload a directory as a new revision
   modelctl pull <repo>                download a revision and verify it
   modelctl list                       list repositories
@@ -96,7 +97,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv fu
 		"serve": cmdServe, "mirror": cmdMirror, "push": cmdPush, "pull": cmdPull, "list": cmdList,
 		"inspect": cmdInspect, "delete": cmdDelete, "token": cmdToken, "gc": cmdGC,
 		"backup": cmdBackup, "restore": cmdRestore, "verify": cmdVerify,
-		"follow": cmdFollow, "sync": cmdSync,
+		"follow": cmdFollow, "sync": cmdSync, "upstreams": cmdUpstreams,
 	}
 	switch args[0] {
 	case "help", "-h", "--help":
@@ -592,6 +593,36 @@ func cmdGC(e *env, args []string) error {
 	fmt.Fprintf(e.stdout, "Removed %d unreferenced stored files, freed %s\n", res.Blobs, kit.HumanBytes(res.Bytes))
 	c.warn(res.Warning)
 	return nil
+}
+
+// cmdUpstreams shows the registry's upstreams in the order they are tried,
+// and how each has been doing.
+func cmdUpstreams(e *env, args []string) error {
+	c := newClientCommand(e, "upstreams", "upstreams [flags]")
+	if _, err := c.parse(args, 0, 0); err != nil {
+		return err
+	}
+	list, err := c.client().Upstreams(e.ctx)
+	if err != nil {
+		return err
+	}
+	if c.jsonOut {
+		return c.printJSON(list.Raw)
+	}
+	tw := c.table()
+	fmt.Fprintln(tw, "#\tUPSTREAM\tTOKEN\tBREAKER\tLAST SUCCESS\tLAST FAILURE")
+	for _, u := range list.Upstreams {
+		token := "no"
+		if u.Token {
+			token = "yes"
+		}
+		failure := "-"
+		if !u.LastFailure.IsZero() {
+			failure = fmt.Sprintf("%s: %s (%s)", when(u.LastFailure), u.LastFailureReason, u.LastFailureCause)
+		}
+		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s\n", u.Position, u.URL, token, strings.ReplaceAll(u.Breaker, "_", "-"), when(u.LastSuccess), failure)
+	}
+	return tw.Flush()
 }
 
 // ---- token ----

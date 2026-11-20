@@ -682,8 +682,9 @@ func TestNewUpstreams(t *testing.T) {
 		{"none", nil, "no upstream"},
 		{"too many", ups("https://1.example", "https://2.example", "https://3.example", "https://4.example",
 			"https://5.example", "https://6.example", "https://7.example", "https://8.example", "https://9.example"), "at most 8"},
-		{"not a URL", ups("huggingface.co"), "not an http or https URL"},
-		{"another scheme", ups("ftp://a.example"), "not an http or https URL"},
+		{"one that is not a URL is taken as it always was", ups("huggingface.co"), ""},
+		{"not a URL", ups("https://a.example", "huggingface.co"), "upstream 2, \"huggingface.co\", is not an http or https URL"},
+		{"another scheme", ups("ftp://a.example", "https://b.example"), "not an http or https URL"},
 		{"listed twice", ups("https://a.example", "https://a.example/"), "upstream 2 is upstream 1 again"},
 	}
 	for _, tc := range tests {

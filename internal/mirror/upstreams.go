@@ -158,8 +158,10 @@ type member struct {
 // NewUpstreams makes the list from the upstreams in order. now is the
 // clock the breakers read (nil means time.Now), and observe, when not nil,
 // is told about every attempt. It fails for an empty list, a list longer
-// than MaxUpstreams, an address that is not an http or https URL, and an
-// address listed twice.
+// than MaxUpstreams and an address listed twice, and, when there are
+// several, for an address that is not an http or https URL. A single
+// upstream's address is taken as it is, as it always was: a malformed one
+// fails each request that would use it, with an error that says so.
 func NewUpstreams(list []*Upstream, now func() time.Time, observe Observer) (*Upstreams, error) {
 	if len(list) == 0 {
 		return nil, errors.New("no upstream is configured")
@@ -174,7 +176,7 @@ func NewUpstreams(list []*Upstream, now func() time.Time, observe Observer) (*Up
 	seen := map[string]int{}
 	for i, up := range list {
 		u, err := url.Parse(up.endpoint())
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		if len(list) > 1 && (err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "") {
 			return nil, fmt.Errorf("upstream %d, %q, is not an http or https URL", i+1, up.Endpoint)
 		}
 		if first, twice := seen[up.endpoint()]; twice {

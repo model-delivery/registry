@@ -8,17 +8,14 @@ move an item forward are welcome.
 
 ## Next
 
-The first is about keeping independent copies of models, and the data
-they were trained on, that do not depend on one host. (Dataset
-repositories and keeping mirrors up to date, the items that used to head
-this list, are in the registry now: see the [README](../README.md#what-it-does)
-and [keeping mirrors up to date](operations.md#keeping-mirrors-up-to-date).)
+Keeping independent copies of models, and the data they were trained
+on, that do not depend on one host was the theme of the items that used
+to head this list: dataset repositories, keeping mirrors up to date, and
+several upstreams tried in order. They are in the registry now: see the
+[README](../README.md#what-it-does),
+[keeping mirrors up to date](operations.md#keeping-mirrors-up-to-date) and
+[several upstreams](operations.md#several-upstreams).
 
-- **Several upstreams.** A registry can already mirror from another
-  registry in place of Hugging Face. Let it have a list, tried in order,
-  so a chain of independent mirrors keeps working when one of them, or
-  the original, cannot be reached. Every file is checked against its
-  digest wherever it came from.
 - **Mirror selected files.** `modelctl mirror --include "*.gguf"` to fetch
   chosen files of a large repository ahead of time. Pull-through caching
   already fetches only the files that are downloaded; this is the same for

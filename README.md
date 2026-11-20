@@ -97,6 +97,7 @@ docker exec -e MODELCTL_TOKEN=md_... registry /modelctl mirror openai-community/
 | | |
 |---|---|
 | **Mirror** | Copy a repository from Hugging Face (or any compatible hub) at a branch, tag or revision id, or every branch and tag in one command. Private and gated repositories work with your Hugging Face token. |
+| **Several upstreams** | List more than one upstream, in order, and each mirror, sync and pull-through fetch asks them in turn: when Hugging Face is down, the registry carries on from a second hub or another Model Delivery registry, so registries can back each other up. Every file is verified against the digest the registry recorded, whichever upstream sends it. |
 | **Keep up to date** | Follow a mirrored repository and the registry checks the upstream on a schedule, or when CI tells it to, and mirrors what has moved: branches move forward, earlier revisions stay, tags never move and nothing is ever deleted. |
 | **Datasets** | Everything here works for dataset repositories too: mirror, cache on demand, push, pull, upload and serve them to `snapshot_download(repo_type="dataset")`, `hf download --repo-type dataset` and `load_dataset`. A model and a dataset of the same name are two repositories. |
 | **Cache on demand** | Optionally, let the registry fetch from Hugging Face what it does not have: the file listing the first time a model is asked for, and each file the first time it is downloaded. Point your tools at the registry and it fills itself, one requested file at a time. |
@@ -118,6 +119,7 @@ modelctl serve                      run the registry
 modelctl mirror <repo>              copy a repository from the upstream hub
 modelctl follow list|stop           show or stop what the registry keeps up to date
 modelctl sync <repo>|--all          check followed repositories against the upstream now
+modelctl upstreams                  show the upstreams, in the order they are tried, and how each is doing
 modelctl push <dir> <repo>          upload a directory as a new revision
 modelctl pull <repo>                download a revision and verify it
 modelctl list                       list repositories
@@ -162,7 +164,7 @@ setting that is not a secret has both; a flag wins over its variable.
 |---|---|---|---|
 | `--addr` | `REGISTRY_ADDR` | `:8080` | Listen address |
 | `--data` | `REGISTRY_DATA` | `./data` | Database and stored files |
-| `--upstream` | `REGISTRY_UPSTREAM` | `https://huggingface.co` | Hub to mirror from |
+| `--upstream` | `REGISTRY_UPSTREAM` | `https://huggingface.co` | Hub to mirror from. Several, separated by commas, are tried in that order, for example `https://huggingface.co,https://models.example.com`; one address means exactly what it always has. See [several upstreams](docs/operations.md#several-upstreams) |
 | `--require-auth` | `REGISTRY_REQUIRE_AUTH` | `false` | Require a token for downloads and browsing too |
 | `--require-admin-token` | `REGISTRY_REQUIRE_ADMIN_TOKEN` | `false` | Refuse to start without a supplied admin token instead of generating one and printing it. Use on Kubernetes and anywhere logs are collected |
 | `--pull-through` | `REGISTRY_PULL_THROUGH` | `false` | Fetch a model from the upstream hub the first time a client asks for one the registry does not hold |
@@ -187,7 +189,8 @@ a command line shows in the process list and in shell history.
 |---|---|
 | `REGISTRY_ADMIN_TOKEN` | Use this admin token instead of generating one |
 | `REGISTRY_ADMIN_TOKEN_FILE` | Read the admin token from this file (a mounted secret) |
-| `REGISTRY_UPSTREAM_TOKEN` | Default token for the upstream hub |
+| `REGISTRY_UPSTREAM_TOKEN` | Default token for the upstream hub; with several upstreams, the first one's |
+| `REGISTRY_UPSTREAM_TOKEN_2`, `REGISTRY_UPSTREAM_TOKEN_3`, ... | With several upstreams, the token of the second, third, ... in the list. Each token is sent to its own upstream and nowhere else, and one numbered for a place the list does not have stops the server at start |
 | `REGISTRY_S3_ACCESS_KEY`, `REGISTRY_S3_SECRET_KEY` | Credentials for S3 storage. `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (with `AWS_SESSION_TOKEN`) are used if these are unset; with neither, the instance or pod role is used. |
 
 **S3 storage.** Set `--storage s3` (or `REGISTRY_STORAGE=s3`), the
@@ -238,9 +241,9 @@ export HF_TOKEN=md_...
 (Caddy, nginx, Traefik) for HTTPS, and do that before exposing it beyond a
 network you trust. See [docs/operations.md](docs/operations.md).
 
-**Offline and air-gapped networks.** The server contacts the upstream hub
-only when you run `modelctl mirror` or turn on pull-through, and its
-storage bucket if you configured one. It makes no other outbound
+**Offline and air-gapped networks.** The server contacts the upstream hubs
+only when you run `modelctl mirror`, follow a repository or turn on
+pull-through, and its storage bucket if you configured one. It makes no other outbound
 connection: no telemetry and no update check, and the web interface loads
 nothing from elsewhere. To serve models where there is no route to
 Hugging Face, mirror them on a connected machine and carry the data
@@ -298,8 +301,10 @@ Details, including the exact routes, are in
   upstream is reported, not moved. Pull-through caching fetches what the
   registry lacks, but it never refreshes a branch it already holds; see
   [keeping mirrors up to date](docs/operations.md#keeping-mirrors-up-to-date).
-- **One upstream.** Every mirror, sync and pull-through fetch goes to the
-  one hub `REGISTRY_UPSTREAM` names.
+- **Several upstreams are tried in order, not combined.** A revision's
+  listing comes whole from one upstream, never merged from several, and the
+  first upstream that has a repository decides what its branches and tags
+  point at. See [several upstreams](docs/operations.md#several-upstreams).
 - **`modelctl mirror` copies whole revisions.** To fetch only some files of
   a repository, use pull-through caching, which fetches each file when it
   is first downloaded.

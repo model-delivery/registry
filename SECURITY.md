@@ -70,10 +70,20 @@ Knowing the design helps you deploy it safely.
 - Stop at start, with an error, on a setting it cannot read, rather than
   run with a default the operator did not choose. `REGISTRY_REQUIRE_AUTH`
   is the one that matters most here.
-- Fetch only from the upstream hub the operator configured. API callers
-  cannot point it at other hosts, the upstream token is sent to that hub
-  and nowhere else, and a redirect from the hub to a loopback or private
-  address is refused.
+- Fetch only from the upstream hubs the operator configured. API callers
+  cannot point it at other hosts. Each upstream's token is sent to that
+  upstream's scheme, host and port and nowhere else: not along a redirect,
+  not along a link to the next page of a listing, and not to another
+  configured upstream, including when one upstream redirects or links to
+  another's address. A token a mirror request supplies goes to the first
+  upstream only. A redirect from an upstream to a loopback, private or
+  link-local address is refused, and that includes the address of another
+  configured upstream: each upstream's own address is trusted for itself
+  only.
+- Verify every file against the digest in the listing the registry
+  recorded, whichever upstream sends it, so with several upstreams a
+  revision's files can come from any of them and none can substitute
+  other bytes.
 - Keep pull-through caching out of repositories that were created in the
   registry: a repository you pushed is never added to from the upstream.
 

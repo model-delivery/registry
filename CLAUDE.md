@@ -34,8 +34,9 @@ Read `docs/architecture.md` before changing anything structural, and
 - `internal/mirror` — imports a revision from an upstream hub: `mirror.go`
   (the plan and its execution), `refs.go` (every branch and tag, or one
   branch, as the upstream has them now: what `--all-refs` and a sync run),
-  `upstream.go` (the hub's API, resumed downloads), `guard.go` (where the
-  upstream may send the registry).
+  `upstream.go` (one hub's API, resumed downloads), `upstreams.go` (the
+  ordered list of upstreams: trying them in turn, the most useful error,
+  the breakers), `guard.go` (where an upstream may send the registry).
 - `internal/server` — HTTP. `server.go` has the route table, the access
   gate and the error writers. Then one file per surface: `hf.go` (Hugging
   Face download routes), `hfupload.go` (Hugging Face upload routes),
@@ -158,13 +159,18 @@ are exercised), `task build`, `task docker`.
 - **Stream, never buffer.** Model files are many gigabytes. No
   `io.ReadAll` on file content, in the server or the client. The few
   `io.ReadAll` calls there are read metadata through an `io.LimitReader`.
-- **The upstream host comes from server configuration only**, never from a
-  request. What the upstream answers is trusted less than its address:
-  every upstream request goes through `Upstream.get`, which follows
-  redirects itself, sends the token only to the configured origin, and
-  refuses hops to local and private addresses (`internal/mirror/guard.go`).
-  Do not let an `http.Client` follow upstream redirects by itself, and do
-  not put an upstream response body in an error.
+- **The upstream hosts come from server configuration only**, never from
+  a request: the operator's ordered list (`mirror.Upstreams`), and nothing
+  else. What an upstream answers is trusted less than its address: every
+  upstream request goes through `Upstream.get` of the one upstream it is
+  for, which follows redirects itself, sends that upstream's token only to
+  that upstream's origin, and refuses hops to local and private addresses
+  (`internal/mirror/guard.go`); another configured upstream's address is
+  no exception. A token a request supplies replaces the first upstream's
+  only (`Upstreams.WithFirstToken`). Do not let an `http.Client` follow
+  upstream redirects by itself, do not put an upstream response body in
+  an error, and do not add a path that sends one upstream's token to
+  another.
 - **Pull-through never adds to a repository created here.** It goes
   upstream only for a repository that is absent or whose `upstream` field
   is set; `Server.resolve` checks, and `CommitLazy` checks again inside
@@ -207,8 +213,10 @@ are exercised), `task build`, `task docker`.
   it arrived (the result's `Raw`), so do not re-encode a result for it.
 - **Every server setting has a flag and an environment variable**, the
   variable being the flag's default, unless it is a secret. Secrets (the
-  admin token, the upstream token, the S3 keys) are read from the
-  environment only. A value that cannot be read stops the server with a
+  admin token, the upstream tokens, the S3 keys) are read from the
+  environment only; an upstream's token is tied to it by its place in the
+  list (`REGISTRY_UPSTREAM_TOKEN`, `REGISTRY_UPSTREAM_TOKEN_2`, ...), and
+  one with no upstream at its place stops the server. A value that cannot be read stops the server with a
   usage error naming the setting; never fall back to a default in silence.
   `TestServeHelpListsEverySetting` is where a new setting joins, and the
   table in the README.

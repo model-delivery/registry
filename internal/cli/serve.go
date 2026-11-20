@@ -28,7 +28,7 @@ import (
 // Every setting that is not a secret has a flag and an environment
 // variable: the flag wins, and the variable is the flag's default, which
 // is why --help shows the value in effect. Secrets (the admin token, the
-// upstream token, the S3 keys) are read from the environment only, because
+// upstream tokens, the S3 keys) are read from the environment only, because
 // a command line shows in the process list and in shell history.
 
 // Defaults of the server's settings.
@@ -63,7 +63,11 @@ command line shows in the process list and in shell history:
 command line shows in the process list and in shell history:
   REGISTRY_ADMIN_TOKEN        the admin token, applied at every start
   REGISTRY_ADMIN_TOKEN_FILE   or a file that holds it, such as a mounted secret
-  REGISTRY_UPSTREAM_TOKEN     token for the upstream hub, for private and gated models
+  REGISTRY_UPSTREAM_TOKEN     token for the upstream hub, for private and gated models;
+                              with several upstreams, the first one's token
+  REGISTRY_UPSTREAM_TOKEN_2, REGISTRY_UPSTREAM_TOKEN_3, ...
+                              the token of the second, third, ... upstream,
+                              sent to that upstream and nowhere else
   REGISTRY_S3_ACCESS_KEY, REGISTRY_S3_SECRET_KEY
       (or AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN)
 `
@@ -74,7 +78,7 @@ func cmdServe(e *env, args []string) error {
 	c.notes = serveEnvOnlyNote
 	addr := c.String("addr", e.envOr("REGISTRY_ADDR", defaultAddr), "listen address (env REGISTRY_ADDR)")
 	data := c.String("data", e.envOr("REGISTRY_DATA", defaultDataDir), "directory for the database and stored files (env REGISTRY_DATA)")
-	upstream := c.String("upstream", e.envOr("REGISTRY_UPSTREAM", mirror.DefaultEndpoint), "hub to mirror from (env REGISTRY_UPSTREAM)")
+	upstream := c.String("upstream", e.envOr("REGISTRY_UPSTREAM", mirror.DefaultEndpoint), "hub to mirror from; or several, separated by commas, tried in that order, such as \"https://huggingface.co,https://models.example.com\"; one address means what it always has (env REGISTRY_UPSTREAM)")
 	requireAuth := c.Bool("require-auth", c.envBool("REGISTRY_REQUIRE_AUTH"), "require a token for downloads and browsing too (env REGISTRY_REQUIRE_AUTH)")
 	requireAdmin := c.Bool("require-admin-token", c.envBool("REGISTRY_REQUIRE_ADMIN_TOKEN"), "refuse to start without a supplied admin token instead of generating one and printing it (env REGISTRY_REQUIRE_ADMIN_TOKEN); use where logs are collected")
 	pullThrough := c.Bool("pull-through", c.envBool("REGISTRY_PULL_THROUGH"), "fetch a model from the upstream hub the first time a client asks for one the registry does not hold (env REGISTRY_PULL_THROUGH); limit which with --pull-through-allow")
@@ -109,6 +113,10 @@ func cmdServe(e *env, args []string) error {
 		}
 	}
 	allow, err := pullThroughAllow(*allowList)
+	if err != nil {
+		return err
+	}
+	upstreams, err := upstreamSettings(e, *upstream)
 	if err != nil {
 		return err
 	}
@@ -149,8 +157,7 @@ func cmdServe(e *env, args []string) error {
 
 	handler := server.New(reg, server.Config{
 		AnonymousRead:     !*requireAuth,
-		Upstream:          *upstream,
-		UpstreamToken:     e.getenv("REGISTRY_UPSTREAM_TOKEN"),
+		Upstreams:         upstreams,
 		RedirectDownloads: redirect,
 		PullThrough:       *pullThrough,
 		PullThroughAllow:  allow,
@@ -171,7 +178,16 @@ func cmdServe(e *env, args []string) error {
 	// long. Slow-header attacks are still bounded, and the handlers of the
 	// small JSON and form routes set a deadline for their own bodies.
 	srv := &http.Server{Handler: handler, ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: idleTimeout}
-	log.Info("registry listening", "addr", ln.Addr().String(), "data", *data, "upstream", *upstream,
+	shown := make([]string, len(upstreams))
+	for i, u := range upstreams {
+		shown[i] = mirror.Redacted(u.URL)
+	}
+	if len(upstreams) > 1 {
+		for i, u := range upstreams {
+			log.Info("upstream", "position", i+1, "url", shown[i], "token", u.Token != "")
+		}
+	}
+	log.Info("registry listening", "addr", ln.Addr().String(), "data", *data, "upstream", strings.Join(shown, ","),
 		"anonymous_read", !*requireAuth, "pull_through", *pullThrough, "pull_through_stream", *pullThrough && *pullStream, "version", Version)
 
 	if *syncEvery > 0 {
@@ -298,6 +314,67 @@ func (s *storageFlags) open(e *env, data string) (blob.Store, error) {
 		})
 	}
 	return nil, usagef("unknown --storage %q: use %s or %s", *s.kind, storageFilesystem, storageS3)
+}
+
+// lastNumberedToken is the highest n for which REGISTRY_UPSTREAM_TOKEN_<n>
+// is looked at. A token numbered beyond the list up to it stops the server;
+// the environment cannot be listed, so a limit there has to be.
+const lastNumberedToken = 99
+
+// upstreamSettings reads the upstreams: --upstream, one address or several
+// separated by commas in the order they are tried, each with its token.
+//
+// A token is a secret, so it comes from the environment only, and it is
+// tied to its upstream by position: REGISTRY_UPSTREAM_TOKEN is the first
+// upstream's, as it always was, and REGISTRY_UPSTREAM_TOKEN_<n> the n-th's
+// from the second on. Each goes to its own upstream and nowhere else. A
+// numbered token with no upstream at its position stops the server, and
+// so does REGISTRY_UPSTREAM_TOKEN_1, which would be a second name for the
+// first's: a token that names no configured upstream is a mistake that
+// could send it somewhere it was not meant for once the list changes.
+//
+// One address, with no comma, is used exactly as given, as it always was.
+func upstreamSettings(e *env, value string) ([]server.UpstreamConfig, error) {
+	const setting = "REGISTRY_UPSTREAM (--upstream)"
+	var urls []string
+	switch {
+	case strings.TrimSpace(value) == "":
+		urls = []string{mirror.DefaultEndpoint}
+	case !strings.Contains(value, ","):
+		urls = []string{value}
+	default:
+		for i, u := range strings.Split(value, ",") {
+			if u = strings.TrimSpace(u); u == "" {
+				return nil, usagef("%s: upstream %d of %q is empty; separate the addresses with single commas", setting, i+1, value)
+			}
+			urls = append(urls, u)
+		}
+	}
+	out := make([]server.UpstreamConfig, len(urls))
+	list := make([]*mirror.Upstream, len(urls))
+	for i, u := range urls {
+		out[i].URL = u
+		list[i] = &mirror.Upstream{Endpoint: u}
+	}
+	if _, err := mirror.NewUpstreams(list, nil, nil); err != nil {
+		return nil, usagef("%s: %v", setting, err)
+	}
+	out[0].Token = e.getenv("REGISTRY_UPSTREAM_TOKEN")
+	if e.getenv("REGISTRY_UPSTREAM_TOKEN_1") != "" {
+		return nil, usagef("REGISTRY_UPSTREAM_TOKEN_1 is set: the first upstream's token is REGISTRY_UPSTREAM_TOKEN, and the numbered ones start at 2")
+	}
+	for n := 2; n <= lastNumberedToken; n++ {
+		token := e.getenv(fmt.Sprintf("REGISTRY_UPSTREAM_TOKEN_%d", n))
+		switch {
+		case token == "":
+		case n > len(out):
+			return nil, usagef("REGISTRY_UPSTREAM_TOKEN_%d is set, but %s lists %d upstream(s): a numbered token is sent to the upstream at that place in the list, and there is none; remove the variable, or add the upstream it is for",
+				n, setting, len(out))
+		default:
+			out[n-1].Token = token
+		}
+	}
+	return out, nil
 }
 
 // pullThroughAllow reads the allow list: patterns separated by commas.

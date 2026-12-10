@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime/debug"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -25,8 +26,25 @@ import (
 	"github.com/model-delivery/registry/internal/registry"
 )
 
-// Version is set at build time with -ldflags.
+// Version is set at build time with -ldflags. A binary built without
+// them, as "go install module@version" builds it, reports the version of
+// the module it was built from instead (see init).
 var Version = "dev"
+
+func init() {
+	if info, ok := debug.ReadBuildInfo(); ok {
+		Version = versionOr(Version, info.Main.Version)
+	}
+}
+
+// versionOr is the version to report: the one set at build time, or else
+// the module version the Go toolchain recorded, when it recorded one.
+func versionOr(set, module string) string {
+	if set != "dev" || module == "" || module == "(devel)" {
+		return set
+	}
+	return module
+}
 
 const usage = `modelctl - self-hosted model registry, compatible with Hugging Face clients
 

@@ -103,6 +103,20 @@ image, with nothing to enable.
 
 ![A repository's page: the command to download it, and its files with sizes and digests](docs/images/web-ui-repository.png)
 
+## Install
+
+The server and the command line are the same program, `modelctl`.
+
+| | |
+|---|---|
+| **Container image** | `ghcr.io/model-delivery/registry`, for `linux/amd64`, `linux/arm64` and `linux/arm/v7`. Tags: `latest`, and each version such as `0.5.0`. |
+| **Binary** | Archives for Linux, macOS and Windows on the [releases page](https://github.com/model-delivery/registry/releases), with a `checksums.txt` and a signed statement of where they were built ([verifying a release](SECURITY.md#verifying-a-release)). Unpack and run; there is nothing else to install. |
+| **With Go** | `go install github.com/model-delivery/registry/cmd/modelctl@latest` |
+| **From source** | `task build`; see [building from source](#building-from-source). |
+
+Packages for package managers and for NAS app catalogues are
+[on the roadmap](docs/roadmap.md#packaging).
+
 ## What it does
 
 | | |

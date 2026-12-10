@@ -41,6 +41,30 @@ several upstreams tried in order. They are in the registry now: see the
 - **More in the web UI:** rendered model cards, mirror from the browser,
   token management.
 
+## Packaging
+
+Today the registry is installed from the container image, a release
+archive, or `go install` ([README](../README.md#install)). These are the
+other places people have asked for it or are likely to look, in the order
+they are being worked on, which is roughly least work first. Each one
+has to be kept at the current version by the release process, not by
+hand, or it is not added: a stale package is worse than none.
+
+- **Homebrew** (macOS and Linux): a tap, `brew install
+  model-delivery/tap/modelctl`.
+- **Scoop** (Windows): a bucket.
+- **Unraid**: a Community Applications template for the container.
+- **Docker Hub**: the same image as on `ghcr.io`, for people who search
+  there.
+- **TrueNAS**: an entry in the community apps catalogue.
+- **winget** (Windows).
+- **Helm chart** for Kubernetes (also listed above).
+
+Distributions' own repositories (Debian, Fedora, nixpkgs, the AUR,
+homebrew-core) are better maintained by someone who uses that
+distribution. If that is you, open an issue: the release archives, the
+checksums and the build statement are there to make it easy.
+
 ## Not planned
 
 Model Delivery is a registry: it stores, versions and distributes model

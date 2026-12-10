@@ -31,25 +31,34 @@ homelab box or a server.
 Mirror a model, cut the connection to Hugging Face, and download it with a
 standard Hugging Face client.
 
-**1. Start the registry.** Download `modelctl` from the
-[releases page](https://github.com/model-delivery/registry/releases), or
-use Docker (below).
+**1. Start the registry.** With Docker:
 
 ```bash
-modelctl serve
+docker run -d --name registry -p 8080:8080 -v registry-data:/data ghcr.io/model-delivery/registry
+docker logs registry        # the admin token is printed here on first start
 ```
 
-On first start it prints an admin token. Copy it:
+Or without Docker: download `modelctl` from the
+[releases page](https://github.com/model-delivery/registry/releases) and run
+`modelctl serve`. It is one file with nothing to install.
+
+Either way, the first start prints an admin token. Copy it:
 
 ```bash
 export MODELCTL_TOKEN=md_...
 ```
+
+The web UI is now at <http://localhost:8080>.
 
 **2. Mirror a model from Hugging Face.**
 
 ```bash
 modelctl mirror hf-internal-testing/tiny-random-bert
 ```
+
+The image contains the same `modelctl`, so with Docker and no download
+this is
+`docker exec -e MODELCTL_TOKEN registry /modelctl mirror hf-internal-testing/tiny-random-bert`.
 
 ```
 Mirroring hf-internal-testing/tiny-random-bert at revision f171d7baecaf...: 10 files, 26.9 MiB
@@ -72,25 +81,27 @@ python -c "from huggingface_hub import snapshot_download; print(snapshot_downloa
 ```
 
 The files arrive from your registry, under the same revision id they had
-upstream. Browse what you have at <http://localhost:8080>.
+upstream.
 
 This exact flow runs as an automated test (`task test:e2e:network`).
 
-### With Docker
+### Docker Compose
 
-```bash
-docker run -d --name registry -p 8080:8080 -v registry-data:/data ghcr.io/model-delivery/registry
-docker logs registry        # the admin token is printed here on first start
-```
+`docker compose up -d` with the [`compose.yaml`](compose.yaml) in this
+repository does the same as the `docker run` line above. That file
+publishes the port on `127.0.0.1` only; a comment in it says how to serve
+other machines.
 
-Or `docker compose up -d` with the [`compose.yaml`](compose.yaml) in this
-repository. That file publishes the port on `127.0.0.1` only; a comment in
-it says how to serve other machines. The image contains the same
-`modelctl` binary:
+### The web UI
 
-```bash
-docker exec -e MODELCTL_TOKEN=md_... registry /modelctl mirror openai-community/gpt2
-```
+Open <http://localhost:8080> to browse what the registry holds:
+repositories, revisions, files with their digests, storage use, and whether
+a mirror is kept up to date. It is part of the same binary and the same
+image, with nothing to enable.
+
+![The web UI's list of repositories, with their source, revisions and size](docs/images/web-ui-repositories.png)
+
+![A repository's page: the command to download it, and its files with sizes and digests](docs/images/web-ui-repository.png)
 
 ## What it does
 

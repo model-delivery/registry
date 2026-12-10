@@ -44,15 +44,12 @@ several upstreams tried in order. They are in the registry now: see the
 ## Packaging
 
 Today the registry is installed from the container image, a release
-archive, or `go install` ([README](../README.md#install)). These are the
-other places people have asked for it or are likely to look, in the order
-they are being worked on, which is roughly least work first. Each one
-has to be kept at the current version by the release process, not by
-hand, or it is not added: a stale package is worse than none.
+archive, Homebrew, Scoop or `go install` ([README](../README.md#install)).
+These are the other places people have asked for it or are likely to
+look, in the order they are being worked on, which is roughly least work
+first. Each one has to be kept at the current version automatically, not
+by hand, or it is not added: a stale package is worse than none.
 
-- **Homebrew** (macOS and Linux): a tap, `brew install
-  model-delivery/tap/modelctl`.
-- **Scoop** (Windows): a bucket.
 - **Unraid**: a Community Applications template for the container.
 - **Docker Hub**: the same image as on `ghcr.io`, for people who search
   there.

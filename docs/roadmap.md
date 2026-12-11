@@ -32,7 +32,6 @@ several upstreams tried in order. They are in the registry now: see the
   `modelctl push` today and gives the copy new revision ids.
 - **Resumable uploads** for `modelctl push`.
 - **A migration command** to move stored files between local disk and S3.
-- **Helm chart** for Kubernetes.
 - **A second metadata backend (PostgreSQL)**, so several registry instances
   can share one database. SQLite is enough for a single node; this is what
   running more than one needs.
@@ -44,8 +43,8 @@ several upstreams tried in order. They are in the registry now: see the
 ## Packaging
 
 Today the registry is installed from the container image, a release
-archive, Homebrew, Scoop, `go install` or the Unraid template
-([README](../README.md#install)).
+archive, Homebrew, Scoop, `go install`, the Helm chart or the Unraid
+template ([README](../README.md#install)).
 These are the other places people have asked for it or are likely to
 look, in the order they are being worked on, which is roughly least work
 first. Each one has to be kept at the current version automatically, not
@@ -57,7 +56,6 @@ by hand, or it is not added: a stale package is worse than none.
   there.
 - **TrueNAS**: an entry in the community apps catalogue.
 - **winget** (Windows).
-- **Helm chart** for Kubernetes (also listed above).
 
 Distributions' own repositories (Debian, Fedora, nixpkgs, the AUR,
 homebrew-core) are better maintained by someone who uses that

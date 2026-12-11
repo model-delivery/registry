@@ -114,12 +114,13 @@ The server and the command line are the same program, `modelctl`.
 | **Homebrew** (macOS, Linux) | `brew install model-delivery/tap/modelctl` |
 | **Scoop** (Windows) | `scoop bucket add model-delivery https://github.com/model-delivery/scoop-bucket`, then `scoop install modelctl` |
 | **Unraid** | A template for the container, in [model-delivery/unraid-templates](https://github.com/model-delivery/unraid-templates#install). It is not in Community Applications yet, so it is added by hand. |
+| **Kubernetes** | `helm install registry oci://ghcr.io/model-delivery/charts/registry`; the values are in [model-delivery/helm-charts](https://github.com/model-delivery/helm-charts). |
 | **With Go** | `go install github.com/model-delivery/registry/cmd/modelctl@latest` |
 | **From source** | `task build`; see [building from source](#building-from-source). |
 
 The Homebrew and Scoop packages install the same release binaries and
-follow each release within about an hour. The Unraid template runs the
-`latest` image. More package managers and NAS app catalogues are
+follow each release within about an hour, and so does the Helm chart.
+The Unraid template runs the `latest` image. More package managers and NAS app catalogues are
 [on the roadmap](docs/roadmap.md#packaging).
 
 ## What it does

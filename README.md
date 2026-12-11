@@ -109,16 +109,18 @@ The server and the command line are the same program, `modelctl`.
 
 | | |
 |---|---|
-| **Container image** | `ghcr.io/model-delivery/registry`, for `linux/amd64`, `linux/arm64` and `linux/arm/v7`. Tags: `latest`, and each version such as `0.5.0`. |
+| **Container image** | `ghcr.io/model-delivery/registry`, for `linux/amd64`, `linux/arm64` and `linux/arm/v7`. Tags: `latest`, and each version such as `0.6.0`. |
 | **Binary** | Archives for Linux, macOS and Windows on the [releases page](https://github.com/model-delivery/registry/releases), with a `checksums.txt` and a signed statement of where they were built ([verifying a release](SECURITY.md#verifying-a-release)). Unpack and run; there is nothing else to install. |
 | **Homebrew** (macOS, Linux) | `brew install model-delivery/tap/modelctl` |
 | **Scoop** (Windows) | `scoop bucket add model-delivery https://github.com/model-delivery/scoop-bucket`, then `scoop install modelctl` |
+| **Unraid** | A template for the container, in [model-delivery/unraid-templates](https://github.com/model-delivery/unraid-templates#install). It is not in Community Applications yet, so it is added by hand. |
 | **With Go** | `go install github.com/model-delivery/registry/cmd/modelctl@latest` |
 | **From source** | `task build`; see [building from source](#building-from-source). |
 
 The Homebrew and Scoop packages install the same release binaries and
-follow each release within about an hour. More package managers and NAS
-app catalogues are [on the roadmap](docs/roadmap.md#packaging).
+follow each release within about an hour. The Unraid template runs the
+`latest` image. More package managers and NAS app catalogues are
+[on the roadmap](docs/roadmap.md#packaging).
 
 ## What it does
 

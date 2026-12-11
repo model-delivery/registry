@@ -44,13 +44,15 @@ several upstreams tried in order. They are in the registry now: see the
 ## Packaging
 
 Today the registry is installed from the container image, a release
-archive, Homebrew, Scoop or `go install` ([README](../README.md#install)).
+archive, Homebrew, Scoop, `go install` or the Unraid template
+([README](../README.md#install)).
 These are the other places people have asked for it or are likely to
 look, in the order they are being worked on, which is roughly least work
 first. Each one has to be kept at the current version automatically, not
 by hand, or it is not added: a stale package is worse than none.
 
-- **Unraid**: a Community Applications template for the container.
+- **Unraid Community Applications**: the template exists and is added by
+  hand today; listing it in the store is next.
 - **Docker Hub**: the same image as on `ghcr.io`, for people who search
   there.
 - **TrueNAS**: an entry in the community apps catalogue.

@@ -17,6 +17,12 @@
 # not move the `latest` image tag.
 #
 # Secrets required: none. GITHUB_TOKEN publishes the image and the release.
+#
+# Optional: to publish the same image to Docker Hub as well, set the
+# repository variable DOCKERHUB_USERNAME (the Docker Hub account that owns
+# <account>/registry) and the secret DOCKERHUB_TOKEN (an access token for
+# it that can write). Without the variable, the Docker Hub steps are
+# skipped and nothing else changes.
 
 name: Release
 
@@ -95,10 +101,31 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Log in to Docker Hub
+        if: vars.DOCKERHUB_USERNAME != ''
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Decide where the image is published
+        id: images
+        env:
+          DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
+        run: |
+          {
+            echo 'list<<END'
+            echo "ghcr.io/${GITHUB_REPOSITORY}"
+            if [ -n "$DOCKERHUB_USERNAME" ]; then
+              echo "docker.io/${DOCKERHUB_USERNAME}/registry"
+            fi
+            echo 'END'
+          } >> "$GITHUB_OUTPUT"
       - id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
-          images: ghcr.io/${{ github.repository }}
+          # One build, pushed under every name, so the registries always
+          # hold the same image.
+          images: ${{ steps.images.outputs.list }}
           # v1.2.3 publishes 1.2.3, 1.2 and latest. A pre-release
           # (v1.2.3-rc.1) publishes only 1.2.3-rc.1.
           # The version is given explicitly, so this reads the same whether

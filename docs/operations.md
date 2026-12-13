@@ -4,7 +4,7 @@
 
 `modelctl serve` takes each setting as a flag or as an environment
 variable, and `modelctl serve --help` lists them with their defaults. The
-[README](../README.md#configuration) has the table. Three things hold for
+[configuration reference](configuration.md) has the table. Three things hold for
 all of them:
 
 - **A flag wins over its variable.** This document mostly shows the

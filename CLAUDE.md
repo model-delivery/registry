@@ -219,7 +219,7 @@ are exercised), `task build`, `task docker`.
   one with no upstream at its place stops the server. A value that cannot be read stops the server with a
   usage error naming the setting; never fall back to a default in silence.
   `TestServeHelpListsEverySetting` is where a new setting joins, and the
-  table in the README.
+  table in `docs/configuration.md` (the README shows only the common ones).
 - **`docs/api.md` lists every `/api/v1` route**, and nothing else.
   `TestAPIDocumentMatchesTheRoutes` fails when a route is added, renamed
   or removed without the document following.

@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/model-delivery/registry/internal/blob"
 	"github.com/model-delivery/registry/internal/registry"
 )
 
@@ -498,7 +499,7 @@ func (s *Server) hfResolve(w http.ResponseWriter, r *http.Request, repo, rev, fi
 		// this response and fetch the content from Location.
 		location, ok, err := s.reg.PresignBlob(r.Context(), f.SHA256, presignTTL)
 		if err != nil {
-			s.hfFail(w, r, err)
+			s.storedContentFailed(w, r, err, repo, filePath, f.SHA256)
 			return
 		}
 		if ok {
@@ -516,8 +517,7 @@ func (s *Server) hfResolve(w http.ResponseWriter, r *http.Request, repo, rev, fi
 
 	content, size, err := s.reg.OpenBlob(r.Context(), f.SHA256)
 	if err != nil {
-		s.log.Error("stored file is missing its blob", "repo", repo, "path", filePath, "sha256", f.SHA256, "error", err)
-		hfError(w, http.StatusInternalServerError, "the stored content for this file is missing; the registry's administrator can find every such file with `modelctl verify`")
+		s.storedContentFailed(w, r, err, repo, filePath, f.SHA256)
 		return
 	}
 	defer func() { _ = content.Close() }()
@@ -533,6 +533,22 @@ func (s *Server) hfResolve(w http.ResponseWriter, r *http.Request, repo, rev, fi
 	// ServeContent handles HEAD, Range, If-Range and If-None-Match, and
 	// streams straight from the file. The bytes it sends are counted.
 	http.ServeContent(&countedWriter{ResponseWriter: w, sent: s.m.bytesFromStore}, r, "", time.Time{}, content)
+}
+
+// storedContentFailed answers a request for a file whose stored content
+// could not be reached. Only content that storage does not have is missing,
+// which verify finds. A client that went away is answered nothing. Any
+// other failure is the registry's own, and hfFail answers it.
+func (s *Server) storedContentFailed(w http.ResponseWriter, r *http.Request, err error, repo, filePath, digest string) {
+	switch {
+	case r.Context().Err() != nil:
+		s.log.Debug("the client went away before its download began", "repo", repo, "path", filePath, "error", err)
+	case errors.Is(err, blob.ErrNotFound):
+		s.log.Error("stored file is missing its blob", "repo", repo, "path", filePath, "sha256", digest, "error", err)
+		hfError(w, http.StatusInternalServerError, "the stored content for this file is missing; the registry's administrator can find every such file with `modelctl verify`")
+	default:
+		s.hfFail(w, r, err)
+	}
 }
 
 func (s *Server) hfWhoami(w http.ResponseWriter, r *http.Request) {

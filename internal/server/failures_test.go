@@ -8,12 +8,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/model-delivery/registry/internal/blob"
 	"github.com/model-delivery/registry/internal/client"
@@ -436,5 +438,122 @@ func TestSnapshotAddresses(t *testing.T) {
 				t.Errorf("Content-Disposition = %q", resp.Header.Get("Content-Disposition"))
 			}
 		})
+	}
+}
+
+// unreadable is a store whose Open fails as fail says, when it is set.
+type unreadable struct {
+	blob.Store
+	fail atomic.Pointer[func(ctx context.Context) error]
+}
+
+func (u *unreadable) Open(ctx context.Context, digest string) (io.ReadSeekCloser, int64, error) {
+	if fail := u.fail.Load(); fail != nil {
+		return nil, 0, (*fail)(ctx)
+	}
+	return u.Store.Open(ctx, digest)
+}
+
+// Only content that is not in storage is reported as missing, with the
+// advice to run verify. Storage that fails otherwise is the registry's own
+// failure, described to the client no further, and a client that went away
+// is answered nothing.
+func TestStoredContentThatCannotBeRead(t *testing.T) {
+	t.Parallel()
+	store := &unreadable{Store: newFS(t)}
+	logs := &regtest.LogBuffer{}
+	in := regtest.StartWith(t, server.Config{AnonymousRead: true,
+		Logger: slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))}, store)
+	push(t, in, "acme/tiny", modelFiles, client.PushOptions{})
+	const file = "/acme/tiny/resolve/main/config.json"
+	failWith := func(f func(ctx context.Context) error) { store.fail.Store(&f) }
+	t.Cleanup(func() { store.fail.Store(nil) })
+
+	t.Run("content missing from storage", func(t *testing.T) {
+		failWith(func(context.Context) error { return fmt.Errorf("%w: %s", blob.ErrNotFound, "abc") })
+		resp := do(t, http.MethodGet, in.URL+file, "", nil, nil)
+		msg := body(t, resp) + resp.Header.Get("X-Error-Message")
+		if resp.StatusCode != http.StatusInternalServerError || !strings.Contains(msg, "missing") || !strings.Contains(msg, "modelctl verify") {
+			t.Fatalf("status %d: %s", resp.StatusCode, msg)
+		}
+	})
+
+	t.Run("storage that fails", func(t *testing.T) {
+		before := len(logs.String())
+		failWith(func(context.Context) error {
+			return errors.New("s3: open abc: dial tcp " + serverPath + ": connection reset by peer")
+		})
+		resp := do(t, http.MethodGet, in.URL+file, "", nil, nil)
+		msg := body(t, resp) + resp.Header.Get("X-Error-Message")
+		if resp.StatusCode != http.StatusInternalServerError {
+			t.Fatalf("status %d: %s", resp.StatusCode, msg)
+		}
+		for _, wrong := range []string{"missing", "verify", serverPath, "connection reset"} {
+			if strings.Contains(msg, wrong) {
+				t.Errorf("the answer mentions %q: %s", wrong, msg)
+			}
+		}
+		if got := logs.String()[before:]; !strings.Contains(got, "connection reset by peer") || strings.Contains(got, "missing its blob") {
+			t.Errorf("the failure was not logged as what it is:\n%s", got)
+		}
+	})
+
+	t.Run("a client that went away", func(t *testing.T) {
+		before := len(logs.String())
+		opened := make(chan struct{})
+		failWith(func(ctx context.Context) error {
+			close(opened)
+			<-ctx.Done()
+			return fmt.Errorf("s3: open abc: %w", ctx.Err())
+		})
+		ctx, cancel := context.WithCancel(context.Background())
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, in.URL+file, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		errs := make(chan error, 1)
+		go func() {
+			resp, err := http.DefaultClient.Do(req)
+			if err == nil {
+				_ = resp.Body.Close()
+			}
+			errs <- err
+		}()
+		within(t, "the store being asked for the file", func() { <-opened })
+		cancel()
+		if err := <-errs; !errors.Is(err, context.Canceled) {
+			t.Fatalf("the request ended with %v", err)
+		}
+		until(t, "the abandoned download being logged", func() bool { return strings.Contains(logs.String(), "the client went away") })
+		for line := range strings.SplitSeq(logs.String()[before:], "\n") {
+			if strings.Contains(line, "missing its blob") || (strings.Contains(line, "level=ERROR") && strings.Contains(line, "context canceled")) {
+				t.Errorf("a client that went away was logged as a failure: %s", line)
+			}
+		}
+	})
+}
+
+// unsignable is a store that would send clients to the object store, and
+// cannot reach it to sign the address.
+type unsignable struct{ blob.Store }
+
+func (unsignable) PresignGet(context.Context, string, time.Duration) (string, error) {
+	return "", errors.New("s3: presign abc: dial tcp " + serverPath + ": connection reset by peer")
+}
+
+// The same holds where downloads are redirected to the object store.
+func TestStoredContentThatCannotBeSigned(t *testing.T) {
+	t.Parallel()
+	in := regtest.StartWith(t, server.Config{AnonymousRead: true, RedirectDownloads: true}, unsignable{newFS(t)})
+	push(t, in, "acme/tiny", modelFiles, client.PushOptions{})
+	resp := do(t, http.MethodGet, in.URL+"/acme/tiny/resolve/main/config.json", "", nil, nil)
+	msg := body(t, resp) + resp.Header.Get("X-Error-Message")
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("status %d: %s", resp.StatusCode, msg)
+	}
+	for _, wrong := range []string{"missing", "verify", serverPath, "connection reset"} {
+		if strings.Contains(msg, wrong) {
+			t.Errorf("the answer mentions %q: %s", wrong, msg)
+		}
 	}
 }

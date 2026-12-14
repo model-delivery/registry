@@ -434,6 +434,11 @@ func (u *Upstream) tree(ctx context.Context, repo, sha string) ([]Entry, error) 
 				entry.LFSSHA256 = e.LFS.OID
 				entry.Size = e.LFS.Size
 			}
+			// A negative size would read as "not known" further on, and
+			// escape every bound on what is fetched.
+			if entry.Size < 0 || e.Size < 0 {
+				return nil, errors.New("upstream file listing gives a file a negative size")
+			}
 			out = append(out, entry)
 		}
 		next = ""

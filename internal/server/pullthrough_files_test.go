@@ -434,3 +434,52 @@ func TestPullThroughOfFilesIdentifiedByGitBlobID(t *testing.T) {
 		t.Fatalf("after fetching: %+v", f)
 	}
 }
+
+// A listing that gives a file a negative size is the upstream's fault:
+// nothing is recorded and no file is fetched, since such a size would
+// escape every bound on what is fetched.
+func TestPullThroughRefusesANegativeListedSize(t *testing.T) {
+	t.Parallel()
+	var downloads atomic.Int64
+	_, hubURL, _ := upstreamHub(t, server.Config{AnonymousRead: true}, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.Contains(r.URL.Path, "/resolve/") {
+				downloads.Add(1)
+			}
+			if !strings.Contains(r.URL.Path, "/tree/") {
+				next.ServeHTTP(w, r)
+				return
+			}
+			rec := httptest.NewRecorder()
+			next.ServeHTTP(rec, r)
+			var listing []map[string]any
+			if err := json.Unmarshal(rec.Body.Bytes(), &listing); err != nil {
+				t.Errorf("the hub's listing: %v", err)
+			}
+			for _, e := range listing {
+				if e["path"] == "model.safetensors" {
+					e["size"] = -1
+					if lfs, ok := e["lfs"].(map[string]any); ok {
+						lfs["size"] = -1
+					}
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(listing)
+		})
+	})
+	local := regtest.Start(t, server.Config{AnonymousRead: true, Upstream: hubURL, PullThrough: true, PullThroughMaxFileBytes: 100})
+
+	for _, path := range []string{"/acme/tiny/resolve/main/model.safetensors", "/acme/tiny/resolve/main/config.json"} {
+		resp := do(t, http.MethodGet, local.URL+path, "", nil, nil)
+		if got := body(t, resp); resp.StatusCode != http.StatusBadGateway || !strings.Contains(got, "negative size") {
+			t.Fatalf("GET %s: %d %s; want 502 naming the negative size", path, resp.StatusCode, got)
+		}
+	}
+	if n := downloads.Load(); n != 0 {
+		t.Fatalf("%d files were fetched from the upstream", n)
+	}
+	if _, err := local.Reg.GetRepo(context.Background(), "acme/tiny"); !errors.Is(err, registry.ErrRepoNotFound) {
+		t.Fatalf("the repository was recorded: %v", err)
+	}
+}

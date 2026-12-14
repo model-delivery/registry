@@ -153,13 +153,15 @@ func TestUpstreamTimeouts(t *testing.T) {
 
 	t.Run("the default client bounds connecting and waiting, not the transfer", func(t *testing.T) {
 		t.Parallel()
-		tr, ok := guardedClient.Transport.(*http.Transport)
+		g, ok := guardedClient.Transport.(*guarded)
 		if !ok {
 			t.Fatalf("the default transport is a %T", guardedClient.Transport)
 		}
-		if upstreamTimeouts.dial <= 0 || tr.TLSHandshakeTimeout <= 0 || tr.ResponseHeaderTimeout <= 0 {
-			t.Fatalf("an unbounded wait: dial %s, TLS handshake %s, response header %s",
-				upstreamTimeouts.dial, tr.TLSHandshakeTimeout, tr.ResponseHeaderTimeout)
+		for _, tr := range []*http.Transport{g.open, g.hops} {
+			if upstreamTimeouts.dial <= 0 || tr.TLSHandshakeTimeout <= 0 || tr.ResponseHeaderTimeout <= 0 {
+				t.Fatalf("an unbounded wait: dial %s, TLS handshake %s, response header %s",
+					upstreamTimeouts.dial, tr.TLSHandshakeTimeout, tr.ResponseHeaderTimeout)
+			}
 		}
 		if guardedClient.Timeout != 0 {
 			t.Fatalf("the client limits a whole request to %s, which would cut large files off", guardedClient.Timeout)

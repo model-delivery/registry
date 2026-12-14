@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -31,11 +32,14 @@ import (
 //   - is refused if it leads to a loopback, private, link-local or
 //     unspecified address.
 //
-// The second rule is applied twice. An address written as an IP literal is
-// refused before anything is sent. A host name is checked when the
-// connection is made, against the address it resolved to, so a name that
-// resolves to a private address is caught and a second lookup cannot give a
-// different answer than the one that was checked.
+// The second rule is applied twice. A host written as an IP literal is
+// refused before anything is sent, and so is a host that is not plain ASCII.
+// Every connection made for such a request is then checked when it is made,
+// against the address it is actually made to, so a name that resolves to a
+// private address is caught and a second lookup cannot give a different
+// answer than the one that was checked. Which connections are checked does
+// not depend on how the host was written: these requests go through a
+// transport of their own, whose every connection is checked.
 
 // sameOrigin reports whether b is the same scheme, host and port as a.
 func sameOrigin(a, b *url.URL) bool {
@@ -62,18 +66,35 @@ func isLocal(a netip.Addr) bool {
 		a.IsInterfaceLocalMulticast() || a.IsUnspecified()
 }
 
-// guardKey marks a request's context with the host:port that must not turn
-// out to be a local address.
-type guardKey struct{}
+// hopKey marks a request's context as a hop away from the upstream it was
+// made for. Its value is a *hop.
+type hopKey struct{}
+
+// hop is what the transport learns about one guarded request.
+type hop struct {
+	// viaProxy is set when the request goes through the operator's proxy,
+	// so the one connection made for it is to the proxy.
+	viaProxy atomic.Bool
+}
 
 // guardHop prepares a request to target, a host other than the configured
-// upstream. It refuses a local address written as a literal, and marks the
-// context so the connection is checked when it is made.
+// upstream. It refuses a local address written as a literal, and a host
+// that is not plain ASCII, and marks the context so that every connection
+// made for the request is checked.
 func guardHop(ctx context.Context, target *url.URL) (context.Context, error) {
-	if ip, err := netip.ParseAddr(target.Hostname()); err == nil && isLocal(ip) {
+	host := target.Hostname()
+	// net/http maps a host that is not ASCII (fullwidth digits, for one) to
+	// another name before it connects. A hub's redirect names an ASCII
+	// host, so such a host is refused rather than mapped here a second way.
+	for i := range len(host) {
+		if host[i] >= 0x80 {
+			return nil, fmt.Errorf("%w: it redirected to %q, a host name that is not plain ASCII", ErrUnsafeUpstream, target.Host)
+		}
+	}
+	if ip, err := netip.ParseAddr(strings.TrimSuffix(host, ".")); err == nil && isLocal(ip) {
 		return nil, fmt.Errorf("%w: it redirected to %s, a loopback, private or link-local address", ErrUnsafeUpstream, target.Host)
 	}
-	return context.WithValue(ctx, guardKey{}, dialAddr(target)), nil
+	return context.WithValue(ctx, hopKey{}, &hop{}), nil
 }
 
 // timeouts bounds how long the registry waits on an upstream host before
@@ -106,43 +127,88 @@ const keepAlive = 30 * time.Second
 // It has no Timeout of its own, for the reason given at upstreamTimeouts.
 var guardedClient = &http.Client{Transport: guardedTransport(upstreamTimeouts)}
 
-// guardedTransport is the default transport with two changes: a connection
-// made for a guarded hop is refused if it is to a local address, and
-// connecting, the TLS handshake and the wait for an answer to begin are
+// guarded sends a request to a configured upstream through one transport,
+// and a request marked by guardHop through another, whose connections are
+// all checked. The two keep separate pools of idle connections, so a hop
+// never reuses a connection that was opened without the check.
+type guarded struct {
+	open, hops *http.Transport
+}
+
+// guardedTransport is the default transport with two changes: every
+// connection made for a guarded hop is refused if it is to a local address,
+// and connecting, the TLS handshake and the wait for an answer to begin are
 // each limited by limits.
 //
-// Only the connection to the hop's own host is checked. When a proxy is
-// configured the connection is to the proxy, which is the operator's own
-// and resolves the name itself; what it may reach is its policy.
-func guardedTransport(limits timeouts) *http.Transport {
+// When a proxy is configured, a hop's connection is to the proxy, not to the
+// hop's host, and it is not checked: the proxy is the operator's own and
+// resolves the name itself, so what it may reach is its policy. A host
+// written as a local IP literal is still refused before anything is sent.
+func guardedTransport(limits timeouts) *guarded {
 	base, ok := http.DefaultTransport.(*http.Transport)
 	if !ok {
 		base = &http.Transport{Proxy: http.ProxyFromEnvironment}
 	}
-	t := base.Clone()
-	t.TLSHandshakeTimeout = limits.tlsHandshake
-	t.ResponseHeaderTimeout = limits.responseHeader
-	open := &net.Dialer{Timeout: limits.dial, KeepAlive: keepAlive}
-	guarded := &net.Dialer{Timeout: limits.dial, KeepAlive: keepAlive, Control: refuseLocal}
-	t.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		if hop, _ := ctx.Value(guardKey{}).(string); hop != "" && strings.EqualFold(hop, addr) {
-			return guarded.DialContext(ctx, network, addr)
-		}
-		return open.DialContext(ctx, network, addr)
-	}
-	return t
+	return newGuarded(limits, base, isLocal)
 }
 
-// refuseLocal is a net.Dialer Control hook. It runs after the name has been
-// resolved and before the connection is attempted, with the address that
-// will actually be connected to.
-func refuseLocal(_, address string, _ syscall.RawConn) error {
-	ap, err := netip.ParseAddrPort(address)
-	if err != nil {
-		return fmt.Errorf("%w: cannot tell where %q leads", ErrUnsafeUpstream, address)
+// newGuarded builds the transports from base, with its proxy, and refuses a
+// hop's connection to an address that local reports.
+func newGuarded(limits timeouts, base *http.Transport, local func(netip.Addr) bool) *guarded {
+	open := base.Clone()
+	open.TLSHandshakeTimeout = limits.tlsHandshake
+	open.ResponseHeaderTimeout = limits.responseHeader
+	open.DialContext = (&net.Dialer{Timeout: limits.dial, KeepAlive: keepAlive}).DialContext
+
+	hops := open.Clone()
+	proxy := base.Proxy
+	hops.Proxy = func(r *http.Request) (*url.URL, error) {
+		if proxy == nil {
+			return nil, nil
+		}
+		p, err := proxy(r)
+		if h, _ := r.Context().Value(hopKey{}).(*hop); h != nil && p != nil {
+			h.viaProxy.Store(true)
+		}
+		return p, err
 	}
-	if isLocal(ap.Addr()) {
-		return fmt.Errorf("%w: it redirected to a host at %s, a loopback, private or link-local address", ErrUnsafeUpstream, ap.Addr())
+	toProxy := &net.Dialer{Timeout: limits.dial, KeepAlive: keepAlive}
+	checked := &net.Dialer{Timeout: limits.dial, KeepAlive: keepAlive, Control: refuseLocal(local)}
+	hops.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if h, _ := ctx.Value(hopKey{}).(*hop); h != nil && h.viaProxy.Load() {
+			return toProxy.DialContext(ctx, network, addr)
+		}
+		return checked.DialContext(ctx, network, addr)
 	}
-	return nil
+	return &guarded{open: open, hops: hops}
+}
+
+// RoundTrip sends r through the transport its context asks for.
+func (g *guarded) RoundTrip(r *http.Request) (*http.Response, error) {
+	if _, ok := r.Context().Value(hopKey{}).(*hop); ok {
+		return g.hops.RoundTrip(r)
+	}
+	return g.open.RoundTrip(r)
+}
+
+// CloseIdleConnections closes the idle connections of both transports.
+func (g *guarded) CloseIdleConnections() {
+	g.open.CloseIdleConnections()
+	g.hops.CloseIdleConnections()
+}
+
+// refuseLocal returns a net.Dialer Control hook. It runs after the name has
+// been resolved and before the connection is attempted, with the address
+// that will actually be connected to.
+func refuseLocal(local func(netip.Addr) bool) func(string, string, syscall.RawConn) error {
+	return func(_, address string, _ syscall.RawConn) error {
+		ap, err := netip.ParseAddrPort(address)
+		if err != nil {
+			return fmt.Errorf("%w: cannot tell where %q leads", ErrUnsafeUpstream, address)
+		}
+		if local(ap.Addr()) {
+			return fmt.Errorf("%w: it redirected to a host at %s, a loopback, private or link-local address", ErrUnsafeUpstream, ap.Addr())
+		}
+		return nil
+	}
 }

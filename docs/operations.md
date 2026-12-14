@@ -637,6 +637,8 @@ private or link-local address: such a redirect is refused, so that a hub
 which is compromised or impersonated cannot make the registry fetch from
 services only your network can reach. Redirects to public hosts, which is
 how hubs hand out file content, are followed, without the upstream token.
+A redirect to a host name that is not plain ASCII is refused too: hubs
+name their hosts in ASCII, and other forms can stand for a local address.
 
 One setup runs into this: mirroring from another registry that has
 `REGISTRY_S3_REDIRECT=true` and a bucket on a private address. Its

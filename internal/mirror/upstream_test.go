@@ -135,6 +135,23 @@ func writeJSON(w http.ResponseWriter, entries []map[string]any) {
 	_, _ = w.Write(b.Bytes())
 }
 
+// fullwidth writes the digits and dots of s in their fullwidth forms, which
+// IDNA maps back to ASCII.
+func fullwidth(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r >= '0' && r <= '9':
+			b.WriteRune(r - '0' + '０')
+		case r == '.':
+			b.WriteRune('．')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
 // redirectingHub answers the request for config.json with a redirect.
 func redirectingHub(t *testing.T, location func() string) *hub {
 	t.Helper()
@@ -162,6 +179,12 @@ func TestRedirectsToLocalAddressesAreRefused(t *testing.T) {
 		{"a name that resolves to a loopback address", func(port string) string { return "http://localhost:" + port + "/internal" }},
 		{"the IPv6 loopback", func(port string) string { return "http://[::1]:" + port + "/internal" }},
 		{"the unspecified address", func(port string) string { return "http://0.0.0.0:" + port + "/internal" }},
+		// net/http maps these to another name before it connects, so the
+		// host as written is not the address that is dialled.
+		{"a loopback literal in fullwidth digits", func(port string) string { return "http://" + fullwidth("127.0.0.1") + ":" + port + "/internal" }},
+		{"a name in fullwidth letters", func(port string) string { return "http://ｌｏｃａｌｈｏｓｔ:" + port + "/internal" }},
+		{"a loopback literal with a trailing dot", func(port string) string { return "http://127.0.0.1.:" + port + "/internal" }},
+		{"a name with a trailing dot", func(port string) string { return "http://localhost.:" + port + "/internal" }},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -217,6 +240,101 @@ func TestRedirectsToLocalAddressesAreRefused(t *testing.T) {
 		body.(*resumeReader).backoff = 1
 		if _, err := io.ReadAll(body); err == nil || !strings.Contains(err.Error(), "redirected more than") {
 			t.Fatalf("got %v", err)
+		}
+	})
+}
+
+// A hop's connection is checked however its host was written, and a hop
+// through the operator's proxy connects to the proxy.
+func TestGuardedHopsAreCheckedWhereTheyConnect(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	// fetch asks h for config.json through tr, and reads the answer.
+	fetch := func(h *hub, tr http.RoundTripper) (string, error) {
+		resp, err := (&Upstream{Endpoint: h.URL, Token: token, Client: &http.Client{Transport: tr}}).get(ctx, h.URL+filePath, nil)
+		if err != nil {
+			return "", err
+		}
+		defer func() { _ = resp.Body.Close() }()
+		got, err := io.ReadAll(resp.Body)
+		return string(got), err
+	}
+	// viaProxy sends every request but those to h through proxy, which is
+	// on a loopback address, as an operator's proxy often is.
+	viaProxy := func(t *testing.T, h *hub, proxy *elsewhere) *http.Transport {
+		t.Helper()
+		hubURL, err := url.Parse(h.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		proxyURL, err := url.Parse(proxy.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &http.Transport{Proxy: func(r *http.Request) (*url.URL, error) {
+			if r.URL.Host == hubURL.Host {
+				return nil, nil
+			}
+			return proxyURL, nil
+		}}
+	}
+
+	t.Run("a hop to a host that resolves to a public address is followed, without the token", func(t *testing.T) {
+		t.Parallel()
+		other := newElsewhere(t, "a public page")
+		var mu sync.Mutex
+		var checked []netip.Addr
+		// Here a loopback address stands in for a public one.
+		public := func(a netip.Addr) bool {
+			mu.Lock()
+			defer mu.Unlock()
+			checked = append(checked, a)
+			return false
+		}
+		h := redirectingHub(t, func() string { return "http://localhost:" + other.port(t) + "/public" })
+		got, err := fetch(h, newGuarded(upstreamTimeouts, &http.Transport{}, public))
+		if err != nil || got != "a public page" {
+			t.Fatalf("read %q, %v", got, err)
+		}
+		if reqs := other.requests(); len(reqs) != 1 || reqs[0].Header.Get("Authorization") != "" {
+			t.Fatalf("the other host saw %d requests, with Authorization %q", len(reqs), reqs[0].Header.Get("Authorization"))
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(checked) == 0 {
+			t.Fatal("the hop's connection was made without being checked")
+		}
+	})
+
+	t.Run("a hop through the proxy connects to the proxy, which is not checked", func(t *testing.T) {
+		t.Parallel()
+		proxy := newElsewhere(t, "through the proxy")
+		h := redirectingHub(t, func() string { return "http://models.example.invalid/config.json" })
+		got, err := fetch(h, newGuarded(upstreamTimeouts, viaProxy(t, h, proxy), isLocal))
+		if err != nil || got != "through the proxy" {
+			t.Fatalf("read %q, %v", got, err)
+		}
+		reqs := proxy.requests()
+		if len(reqs) != 1 || reqs[0].Host != "models.example.invalid" || reqs[0].Header.Get("Authorization") != "" {
+			t.Fatalf("the proxy saw %d requests: %+v", len(reqs), reqs)
+		}
+	})
+
+	t.Run("through the proxy, a local literal is still refused before anything is sent", func(t *testing.T) {
+		t.Parallel()
+		for _, location := range []string{
+			"http://127.0.0.1:9/internal",
+			"http://" + fullwidth("127.0.0.1") + ":9/internal",
+			"http://127.0.0.1.:9/internal",
+		} {
+			proxy := newElsewhere(t, "through the proxy")
+			h := redirectingHub(t, func() string { return location })
+			if _, err := fetch(h, newGuarded(upstreamTimeouts, viaProxy(t, h, proxy), isLocal)); !errors.Is(err, ErrUnsafeUpstream) {
+				t.Fatalf("a redirect to %s: got %v, want ErrUnsafeUpstream", location, err)
+			}
+			if n := len(proxy.requests()); n != 0 {
+				t.Fatalf("a redirect to %s: the proxy was asked %d times", location, n)
+			}
 		}
 	})
 }

@@ -143,3 +143,55 @@ func TestInterruptedUpgradeFromSchemaVersion4(t *testing.T) {
 	defer func() { _ = r.Close() }()
 	checkVersion3Contents(t, r)
 }
+
+// Versions before this one recorded an upstream's address as configured,
+// with any password in it, in the repository, the revision and its
+// message. Revisions are never rewritten, so every read masks it.
+func TestUpstreamPasswordsRecordedEarlierAreMaskedOnRead(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := open(t)
+	const (
+		raw    = "https://svc:s3cr3t@hub.internal"
+		masked = "https://svc:xxxxx@hub.internal"
+		mirSHA = "4444444444444444444444444444444444444444"
+		lazSHA = "5555555555555555555555555555555555555555"
+	)
+	content, err := r.PutBlob(ctx, strings.NewReader("mirrored"), blob.Expect{Size: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Commit(ctx, CommitInput{Repo: "hub/mirrored", SHA: mirSHA, Source: SourceMirror, Upstream: raw,
+		Message: "Mirrored from " + raw, Branch: "main", Files: []File{{Path: "a.txt", SHA256: content.SHA256}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.CommitLazy(ctx, LazyInput{Repo: "hub/lazy", SHA: lazSHA, Branch: "main", Upstream: raw,
+		Message: "Mirrored from " + raw,
+		Files:   []File{{Path: "c.txt", Size: 3, GitOID: "30d74d258442c7c65512eafab474568dd706c430"}}}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, key := range []string{"hub/mirrored", "hub/lazy"} {
+		repo, err := r.GetRepo(ctx, key)
+		if err != nil || repo.Upstream != masked {
+			t.Fatalf("%s: the repository's upstream is %q, %v", key, repo.Upstream, err)
+		}
+		c, err := r.Resolve(ctx, key, "main")
+		if err != nil || c.Upstream != masked || c.Message != "Mirrored from "+masked {
+			t.Fatalf("%s: the revision says %q, %q, %v", key, c.Upstream, c.Message, err)
+		}
+		list, err := r.Commits(ctx, repo)
+		if err != nil || len(list) != 1 || list[0].Upstream != masked || list[0].Message != "Mirrored from "+masked {
+			t.Fatalf("%s: the revisions listed: %+v, %v", key, list, err)
+		}
+	}
+	repos, err := r.ListRepos(ctx)
+	if err != nil || len(repos) != 2 {
+		t.Fatalf("list: %+v, %v", repos, err)
+	}
+	for _, s := range repos {
+		if s.Upstream != masked {
+			t.Fatalf("%s is listed with upstream %q", s.Name, s.Upstream)
+		}
+	}
+}

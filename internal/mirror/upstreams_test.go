@@ -726,3 +726,22 @@ func TestWithFirstToken(t *testing.T) {
 		t.Fatal("a password in an address is shown")
 	}
 }
+
+// A revision names its upstream with any password masked, and one recorded
+// by an earlier version names it as configured; both find their upstream.
+func TestPositionOfAnAddressWithAPassword(t *testing.T) {
+	t.Parallel()
+	set := upstreams(t, nil, []string{"https://a.example", "https://svc:s3cr3t@b.example/"}, nil)
+	for addr, want := range map[string]int{
+		"https://a.example":            1,
+		"https://svc:xxxxx@b.example":  2, // as recorded now
+		"https://svc:s3cr3t@b.example": 2, // as an earlier version recorded it
+		"https://svc:other@b.example":  2, // masked, the passwords are not told apart
+		"https://c.example":            0,
+		"":                             0,
+	} {
+		if got := set.Position(addr); got != want {
+			t.Errorf("Position(%q) = %d, want %d", addr, got, want)
+		}
+	}
+}

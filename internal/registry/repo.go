@@ -267,7 +267,17 @@ func scanCommit(row rowScanner, c *Commit) (bool, error) {
 	if c.CreatedAt, err = parseTime(created); err != nil {
 		return false, err
 	}
+	c.mask()
 	return true, nil
+}
+
+// mask hides any password in the upstream address a revision names, in its
+// upstream field and in its message. A revision recorded by an earlier
+// version may hold one as it was configured; revisions are never rewritten,
+// so it is masked where it is read.
+func (c *Commit) mask() {
+	c.Upstream = kit.RedactPasswords(c.Upstream)
+	c.Message = kit.RedactPasswords(c.Message)
 }
 
 func queryFiles(ctx context.Context, q dbtx, commitID int64) ([]File, error) {
@@ -294,6 +304,9 @@ func (r *Registry) GetRepo(ctx context.Context, key string) (Repo, error) {
 	var created string
 	err := r.db.QueryRowContext(ctx, "SELECT id, name, type, upstream, created_at FROM repos WHERE type = ? AND name = ?", typ, name).
 		Scan(&repo.ID, &repo.Name, &repo.Type, &repo.Upstream, &created)
+	// An earlier version recorded the address with its password; see
+	// Commit.mask.
+	repo.Upstream = kit.RedactPasswords(repo.Upstream)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Repo{}, fmt.Errorf("%w: %s", ErrRepoNotFound, key)
 	}
@@ -438,6 +451,7 @@ func (r *Registry) Commits(ctx context.Context, repo Repo) ([]CommitSummary, err
 		if s.CreatedAt, err = parseTime(created); err != nil {
 			return nil, err
 		}
+		s.mask()
 		out = append(out, s)
 	}
 	return out, rows.Err()
@@ -480,6 +494,7 @@ func (r *Registry) ListRepos(ctx context.Context) ([]RepoSummary, error) {
 		if err := rows.Scan(&s.ID, &s.Name, &s.Type, &s.Upstream, &created, &s.Revisions, &s.StoredBytes, &updated); err != nil {
 			return nil, err
 		}
+		s.Upstream = kit.RedactPasswords(s.Upstream) // see Commit.mask
 		if s.CreatedAt, err = parseTime(created); err != nil {
 			return nil, err
 		}

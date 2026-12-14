@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/model-delivery/registry/internal/blob"
+	"github.com/model-delivery/registry/internal/kit"
 )
 
 // Several upstreams, tried in order.
@@ -212,14 +213,16 @@ func (s *Upstreams) WithFirstToken(token string) *Upstreams {
 }
 
 // Position is the place in the list, from 1, of the upstream whose address
-// is endpoint; 0 when no configured upstream has that address.
+// is endpoint; 0 when no configured upstream has that address. An address
+// is recorded with its password masked (Plan.Upstream), so the two are
+// compared that way.
 func (s *Upstreams) Position(endpoint string) int {
-	endpoint = strings.TrimRight(endpoint, "/")
+	endpoint = kit.RedactPasswords(strings.TrimRight(endpoint, "/"))
 	if endpoint == "" {
 		return 0
 	}
 	for _, m := range s.members {
-		if m.up.endpoint() == endpoint {
+		if kit.RedactPasswords(m.up.endpoint()) == endpoint {
 			return m.pos
 		}
 	}
@@ -262,11 +265,10 @@ func (s *Upstreams) Status() []Status {
 // Redacted is an upstream address as it may be shown and logged: with any
 // password in it masked.
 func Redacted(endpoint string) string {
-	u, err := url.Parse(endpoint)
-	if err != nil {
+	if _, err := url.Parse(endpoint); err != nil {
 		return "(an address that is not a URL)"
 	}
-	return u.Redacted()
+	return kit.RedactPasswords(endpoint)
 }
 
 // name is how an upstream is named in an error: its place and its host,

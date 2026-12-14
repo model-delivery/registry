@@ -58,6 +58,28 @@ func TestShort(t *testing.T) {
 	}
 }
 
+func TestRedactPasswords(t *testing.T) {
+	t.Parallel()
+	tests := []struct{ in, want string }{
+		{"", ""},
+		{"https://huggingface.co", "https://huggingface.co"},
+		{"https://svc:s3cr3t@hub.internal", "https://svc:xxxxx@hub.internal"},
+		{"http://svc:s3cr3t@10.0.0.5:8080/mirror", "http://svc:xxxxx@10.0.0.5:8080/mirror"},
+		{"https://svc@hub.internal", "https://svc@hub.internal"}, // a user name alone is kept
+		{"https://svc:@hub.internal", "https://svc:xxxxx@hub.internal"},
+		{"https://svc:p%40ss@hub.internal", "https://svc:xxxxx@hub.internal"},
+		{"https://hub.internal/a@b", "https://hub.internal/a@b"}, // an @ in the path is not a user
+		{"Mirrored from https://svc:s3cr3t@hub.internal", "Mirrored from https://svc:xxxxx@hub.internal"},
+		{"from http://a:1@x and https://b:2@y.", "from http://a:xxxxx@x and https://b:xxxxx@y."},
+		{"no address here: just text", "no address here: just text"},
+	}
+	for _, tc := range tests {
+		if got := kit.RedactPasswords(tc.in); got != tc.want {
+			t.Errorf("RedactPasswords(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
 func TestEscapePath(t *testing.T) {
 	t.Parallel()
 	tests := []struct{ in, want string }{

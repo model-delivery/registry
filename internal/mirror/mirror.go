@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/model-delivery/registry/internal/blob"
+	"github.com/model-delivery/registry/internal/kit"
 	"github.com/model-delivery/registry/internal/registry"
 )
 
@@ -290,8 +291,10 @@ func refKind(ctx context.Context, up *Upstream, key, name string) (registry.RefK
 	return kind, nil
 }
 
-// Upstream is the address of the upstream the plan's listing came from.
-func (p *Plan) Upstream() string { return p.up.endpoint() }
+// Upstream is the address of the upstream the plan's listing came from, as
+// it is recorded and shown: with any password in it masked. The requests
+// themselves use the address as configured.
+func (p *Plan) Upstream() string { return kit.RedactPasswords(p.up.endpoint()) }
 
 // UpstreamPosition is that upstream's place in the list, from 1.
 func (p *Plan) UpstreamPosition() int { return p.from.pos }

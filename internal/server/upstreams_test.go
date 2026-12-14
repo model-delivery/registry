@@ -5,6 +5,7 @@ package server_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -522,3 +524,60 @@ func TestUpstreamStatusAndMetrics(t *testing.T) {
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }
+
+// A password written in an upstream's address is used to reach it, and
+// shown to no one: not in a repository, a revision or its message, through
+// the API or the web UI.
+func TestUpstreamPasswordIsNeverShown(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const password = "s3cr3t-pass"
+	hub := newSwitchHub(t)
+	push(t, hub.inst, "acme/tiny", modelFiles, client.PushOptions{})
+	push(t, hub.inst, "acme/lazy", modelFiles, client.PushOptions{})
+	withPassword := strings.Replace(hub.url, "http://", "http://svc:"+password+"@", 1)
+	local := several(t, server.Config{PullThrough: true}, server.UpstreamConfig{URL: withPassword})
+
+	// One repository mirrored, one pulled through.
+	if _, err := client.New(local.URL, local.Write).Mirror(ctx, "acme/tiny", "main", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	resp := do(t, http.MethodGet, local.URL+"/acme/lazy/resolve/main/config.json", "", nil, nil)
+	if got := body(t, resp); resp.StatusCode != http.StatusOK || got != modelFiles["config.json"] {
+		t.Fatalf("pull-through: %d %q", resp.StatusCode, got)
+	}
+
+	// The password still went to the upstream.
+	basic := "Basic " + base64.StdEncoding.EncodeToString([]byte("svc:"+password))
+	if auths := hub.authorizations(); len(auths) == 0 || !slices.Contains(auths, basic) {
+		t.Fatalf("the upstream was sent Authorization %q, want %q", auths, basic)
+	}
+
+	for _, path := range []string{
+		"/api/v1/repos",
+		"/api/v1/repos/acme/tiny",
+		"/api/v1/repos/acme/tiny/revisions/main",
+		"/api/v1/repos/acme/lazy",
+		"/api/v1/repos/acme/lazy/revisions/main",
+		"/api/models/acme/tiny/revision/main",
+		"/",
+		"/ui/repo/acme/tiny",
+		"/ui/repo/acme/lazy",
+	} {
+		resp := do(t, http.MethodGet, local.URL+path, "", nil, nil)
+		got := body(t, resp)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s: %d %s", path, resp.StatusCode, got)
+		}
+		if strings.Contains(got, password) {
+			t.Errorf("GET %s shows the upstream's password", path)
+		}
+	}
+	// What is stored names the upstream, with the password masked.
+	for _, key := range []string{"acme/tiny", "acme/lazy"} {
+		repo, err := local.Reg.GetRepo(ctx, key)
+		if err != nil || repo.Upstream != "http://svc:xxxxx@"+strings.TrimPrefix(hub.url, "http://") {
+			t.Fatalf("%s: upstream %q, %v", key, repo.Upstream, err)
+		}
+	}
+}

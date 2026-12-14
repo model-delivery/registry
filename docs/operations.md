@@ -693,6 +693,16 @@ A token passed to `modelctl mirror --upstream-token` (the API's
 request, and is sent to the first upstream only. The others are asked
 with their own tokens, if they have one.
 
+An upstream behind basic authentication can carry the user and password
+in its address (`https://svc:password@models.internal`). They are sent to
+that upstream, and the address is recorded with each repository and
+revision with the password masked (`https://svc:xxxxx@models.internal`),
+so readers of the registry never see it. Versions before this masking
+recorded the password as written; it is masked wherever it is shown, but
+it is still in those older records in the database and in its backups,
+so change that password if such a registry's readers or backups are not
+all trusted.
+
 ### How fallback works
 
 For a revision of a repository, step by step:

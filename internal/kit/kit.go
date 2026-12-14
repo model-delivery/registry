@@ -56,6 +56,44 @@ func EscapePath(p string) string {
 	return strings.Join(segs, "/")
 }
 
+// maskedPassword is what stands in for a password, as url.URL.Redacted
+// writes it.
+const maskedPassword = "xxxxx"
+
+// RedactPasswords is s with the password of every URL in it masked:
+// "https://svc:secret@hub" becomes "https://svc:xxxxx@hub". s may be one
+// address or text with addresses in it, such as a revision's message. A
+// user name without a password is kept.
+func RedactPasswords(s string) string {
+	var b strings.Builder
+	rest := s
+	for {
+		i := strings.Index(rest, "://")
+		if i < 0 {
+			break
+		}
+		authStart := i + len("://")
+		b.WriteString(rest[:authStart])
+		rest = rest[authStart:]
+		// The authority ends where the path, query or fragment begins, or
+		// at the end of the word.
+		end := strings.IndexAny(rest, "/?#\t\n\r ")
+		if end < 0 {
+			end = len(rest)
+		}
+		authority := rest[:end]
+		if at := strings.LastIndex(authority, "@"); at >= 0 {
+			if user, _, hasPassword := strings.Cut(authority[:at], ":"); hasPassword {
+				b.WriteString(user + ":" + maskedPassword)
+				rest = rest[at:]
+				continue
+			}
+		}
+	}
+	b.WriteString(rest)
+	return b.String()
+}
+
 // DatasetsSegment is the segment the Hub puts before a dataset's id in its
 // addresses: /datasets/{namespace}/{name}/....
 const DatasetsSegment = "datasets"

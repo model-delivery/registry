@@ -94,7 +94,9 @@ Returns the repository's `name`, `upstream` (if it was mirrored) and
 A repository's `upstream` is where its latest revision from upstream came
 from; a revision's `upstream` is the upstream its listing was taken from,
 and is absent for a revision that was pushed or that was recorded by
-v0.5.0 or earlier, which kept only the repository's.
+v0.5.0 or earlier, which kept only the repository's. A password written
+in an upstream's address is masked (`https://svc:xxxxx@hub.internal`),
+here, in `message` and in the web UI.
 
 ### Inspect a revision
 

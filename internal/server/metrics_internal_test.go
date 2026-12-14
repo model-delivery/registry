@@ -375,3 +375,23 @@ func TestEveryMetricIsDocumented(t *testing.T) {
 		}
 	}
 }
+
+// The upstream label has a value for each upstream that can be configured,
+// and the metrics of that many upstreams can be declared.
+func TestUpstreamPositionsCoverEveryUpstream(t *testing.T) {
+	t.Parallel()
+	if len(upstreamPositions) != mirror.MaxUpstreams {
+		t.Fatalf("%d positions for up to %d upstreams", len(upstreamPositions), mirror.MaxUpstreams)
+	}
+	for i, pos := range upstreamPositions {
+		if want := fmt.Sprint(i + 1); pos != want {
+			t.Fatalf("position %d is labelled %q, want %q", i+1, pos, want)
+		}
+	}
+	var m serverMetrics
+	m.declare("test", time.Now())
+	m.declareUpstreams(mirror.MaxUpstreams)
+	if len(m.upstream.requests) != mirror.MaxUpstreams {
+		t.Fatalf("series for %d upstreams, want %d", len(m.upstream.requests), mirror.MaxUpstreams)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -284,9 +285,15 @@ func (m *serverMetrics) declare(version string, started time.Time) {
 
 // upstreamPositions is the values of the upstream label: an upstream's
 // place in the configured list, never its address, which could be an
-// internal host and is not the metrics' business. There are as many as
-// mirror.MaxUpstreams.
-var upstreamPositions = []string{"1", "2", "3", "4", "5", "6", "7", "8"}
+// internal host and is not the metrics' business. There is one for each
+// upstream that can be configured, "1" to mirror.MaxUpstreams.
+var upstreamPositions = func() []string {
+	out := make([]string, mirror.MaxUpstreams)
+	for i := range out {
+		out[i] = strconv.Itoa(i + 1)
+	}
+	return out
+}()
 
 // The values of the labels of the upstream metrics.
 var (

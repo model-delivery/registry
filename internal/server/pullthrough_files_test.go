@@ -375,7 +375,7 @@ func TestPendingFilesWhenPullThroughIsOff(t *testing.T) {
 	// A revision cannot be built on files that were never fetched.
 	status, out := commitTo(t, &regtest.Instance{Reg: on.Reg, URL: off, Write: on.Write}, "acme/tiny", "main", on.Write,
 		header("on top", ""), inlineFile("extra.txt", "x"))
-	if status != http.StatusPreconditionFailed || !strings.Contains(out, "modelctl mirror acme/tiny") {
+	if status != http.StatusConflict || !strings.Contains(out, "modelctl mirror acme/tiny") {
 		t.Fatalf("upload onto a partly fetched branch: status %d: %s", status, out)
 	}
 	if c, err := on.Reg.Resolve(ctx, "acme/tiny", "main"); err != nil || c.SHA != hub.pushed.SHA {

@@ -326,6 +326,19 @@ const (
 	commitDeletedFolder = "deletedFolder"
 )
 
+// hfCommitRefused answers a commit the registry did not record. A branch
+// that moved under the client is 412, what the Hub answers then and what
+// huggingface_hub reports as a parent-commit mismatch. Anything else goes
+// by hfFail: another conflict (files never fetched, a tag named as the
+// branch) is 409, with the registry's reason.
+func (s *Server) hfCommitRefused(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, registry.ErrBranchMoved) {
+		hfError(w, http.StatusPreconditionFailed, err.Error())
+		return
+	}
+	s.hfFail(w, r, err)
+}
+
 func (s *Server) hfCommit(w http.ResponseWriter, r *http.Request, repo, rev string) {
 	if !s.uploadTargetOK(w, r, repo, rev) {
 		return
@@ -374,13 +387,8 @@ func (s *Server) hfCommit(w http.ResponseWriter, r *http.Request, repo, rev stri
 		return
 	}
 	c, err := s.reg.Commit(r.Context(), in)
-	if errors.Is(err, registry.ErrConflict) {
-		// What the Hub answers when the branch moved under the client.
-		hfError(w, http.StatusPreconditionFailed, err.Error())
-		return
-	}
 	if err != nil {
-		s.hfFail(w, r, err)
+		s.hfCommitRefused(w, r, err)
 		return
 	}
 	s.m.commits.With(sourcePush).Inc()

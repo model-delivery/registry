@@ -39,7 +39,18 @@ var (
 	// ErrLocalRepo refuses to add an upstream revision, on a reader's
 	// request, to a repository that was created in this registry.
 	ErrLocalRepo = errors.New("repository was created in this registry, not from an upstream")
+	// ErrBranchMoved is the conflict of a commit made against a revision
+	// its branch no longer points at (CommitInput.ExpectParent). It is an
+	// ErrConflict too.
+	ErrBranchMoved error = branchMovedError{}
 )
+
+// branchMovedError is ErrBranchMoved: written as a conflict, and matched
+// by errors.Is as one.
+type branchMovedError struct{}
+
+func (branchMovedError) Error() string        { return ErrConflict.Error() }
+func (branchMovedError) Is(target error) bool { return target == ErrConflict }
 
 // schemaVersion is the database layout this version reads and writes.
 const schemaVersion = 5

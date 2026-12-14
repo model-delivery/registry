@@ -43,6 +43,9 @@ func TestStatusFor(t *testing.T) {
 		{"blob not uploaded", registry.ErrBlobMissing, 400, ""},
 		{"upload does not match its digest", wrapped(blob.ErrMismatch), 400, ""},
 		{"conflict", registry.ErrConflict, 409, ""},
+		// On the registry API a branch that moved is a conflict like any
+		// other; only the Hugging Face commit route answers it 412.
+		{"a branch that moved", wrapped(registry.ErrBranchMoved), 409, ""},
 		{"not found upstream", wrapped(mirror.ErrUpstreamNotFound), 404, ""},
 		{"upstream denied access", mirror.ErrUpstreamAuth, 502, ""},
 		{"upstream pointed somewhere unsafe", mirror.ErrUnsafeUpstream, 502, ""},

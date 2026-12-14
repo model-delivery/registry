@@ -122,7 +122,7 @@ func (r *Registry) Commit(ctx context.Context, in CommitInput) (Commit, error) {
 		if at == "" {
 			at = "no revision yet"
 		}
-		return Commit{}, fmt.Errorf("%w: %s moved; expected %s, it is at %s", ErrConflict, in.Branch, in.ExpectParent, at)
+		return Commit{}, fmt.Errorf("%w: %s moved; expected %s, it is at %s", ErrBranchMoved, in.Branch, in.ExpectParent, at)
 	}
 	files, err := buildFileList(ctx, tx, in, parent)
 	if err != nil {

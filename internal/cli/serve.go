@@ -14,6 +14,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/model-delivery/registry/internal/blob"
@@ -203,7 +204,7 @@ func cmdServe(e *env, args []string) error {
 		}
 	}
 	// The registry is closed (deferred, above) only after this returns.
-	return serve(e.ctx, srv, ln, handler, backups, shutdownGrace, log)
+	return serve(e.ctx, srv, ln, handler, backups, stopLimits{grace: shutdownGrace, final: handlerFinalWait}, log)
 }
 
 // Time limits of the HTTP server and of stopping it.
@@ -216,22 +217,40 @@ const (
 	// shutdownGrace is how long stopping waits for transfers in flight and
 	// for the server's own work before it gives up on them.
 	shutdownGrace = 30 * time.Second
+	// handlerFinalWait is how long stopping then waits for the requests it
+	// cut off to return.
+	handlerFinalWait = 10 * time.Second
 )
 
+// stopLimits bounds how long serve waits once it is told to stop.
+type stopLimits struct {
+	// grace is how long requests in flight and the server's own work have
+	// to finish by themselves.
+	grace time.Duration
+	// final is how long the requests still running after grace, which are
+	// then cancelled and cut off, have to return.
+	final time.Duration
+}
+
 // serve answers requests on ln until ctx ends, then stops everything this
-// process runs against the registry and returns once all of it has stopped,
-// or after grace if some of it has not. Three things are stopped:
+// process runs against the registry and returns once all of it has stopped.
+// Three things are stopped:
 //
-//   - requests in flight, which the HTTP server waits for;
+//   - requests in flight, which the HTTP server waits for until grace runs
+//     out. Then their contexts are cancelled, their connections cut, and
+//     their handlers waited for, up to final;
 //   - the server's own work, which no request owns: pull-through fetches,
 //     syncs of followed repositories and their schedule, all cancelled and
-//     waited for (server.Server.Shutdown);
+//     waited for (server.Server.Shutdown) until grace runs out;
 //   - background, the scheduled-backup loop when there is one, which runs
 //     on a context that ends here.
 //
-// The caller closes the registry after serve returns. Returning while one
-// of these is still running would let it read and write a closed registry.
-func serve(ctx context.Context, srv *http.Server, ln net.Listener, handler *server.Server, background func(context.Context), grace time.Duration, log *slog.Logger) error {
+// The caller closes the registry after serve returns, so serve returns only
+// once every request handler has: one still running could read and write a
+// closed registry. The one exception is a handler that does not return
+// within final of being cancelled, which is a bug; serve then logs it as an
+// error and returns all the same, rather than never.
+func serve(ctx context.Context, srv *http.Server, ln net.Listener, handler *server.Server, background func(context.Context), limits stopLimits, log *slog.Logger) error {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	backgroundDone := make(chan struct{})
@@ -241,6 +260,14 @@ func serve(ctx context.Context, srv *http.Server, ln net.Listener, handler *serv
 			background(ctx)
 		}
 	}()
+
+	// Every request runs on a context that serve cancels when it gives up
+	// waiting, and is counted until its handler returns.
+	requests, cancelRequests := context.WithCancel(context.Background())
+	defer cancelRequests()
+	srv.BaseContext = func(net.Listener) context.Context { return requests }
+	inFlight := &handlers{}
+	srv.Handler = inFlight.wrap(srv.Handler)
 
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.Serve(ln) }()
@@ -252,7 +279,7 @@ func serve(ctx context.Context, srv *http.Server, ln net.Listener, handler *serv
 	}
 	stop()
 
-	deadline, cancel := context.WithTimeout(context.Background(), grace)
+	deadline, cancel := context.WithTimeout(context.Background(), limits.grace)
 	defer cancel()
 	// Requests and fetches are stopped at the same time, not one after the
 	// other: a request can be waiting on a fetch, and is answered as soon
@@ -262,8 +289,19 @@ func serve(ctx context.Context, srv *http.Server, ln net.Listener, handler *serv
 	if err := handler.Shutdown(deadline); err != nil {
 		log.Warn("stopped waiting for pull-through fetches and syncs", "error", err)
 	}
-	if err := <-httpStopped; err != nil && !errors.Is(err, context.DeadlineExceeded) && failed == nil {
+	if err := <-httpStopped; errors.Is(err, context.DeadlineExceeded) {
+		log.Warn("the grace period is over; cutting off the requests still in flight", "grace", limits.grace.String())
+	} else if err != nil && failed == nil {
 		failed = err
+	}
+	// Whatever is still running is told to stop, and its connection cut.
+	cancelRequests()
+	_ = srv.Close()
+	select {
+	case <-inFlight.stopped():
+	case <-time.After(limits.final):
+		log.Error("a request handler did not return after it was cancelled; the registry is closed while it may still be using it",
+			"running", inFlight.count(), "waited", limits.final.String())
 	}
 	select {
 	case <-backgroundDone:
@@ -271,6 +309,66 @@ func serve(ctx context.Context, srv *http.Server, ln net.Listener, handler *serv
 		log.Warn("stopped waiting for a scheduled backup that was still running")
 	}
 	return failed
+}
+
+// handlers counts the request handlers running, so that serve can wait for
+// them. Once it has started waiting, no new handler is started.
+type handlers struct {
+	mu      sync.Mutex
+	running int
+	closing bool
+	idle    chan struct{} // closed once closing and nothing runs
+}
+
+// wrap counts next's calls.
+func (h *handlers) wrap(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !h.enter() {
+			http.Error(w, "the registry is stopping; try again shortly", http.StatusServiceUnavailable)
+			return
+		}
+		defer h.leave()
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (h *handlers) enter() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closing {
+		return false
+	}
+	h.running++
+	return true
+}
+
+func (h *handlers) leave() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.running--
+	if h.closing && h.running == 0 {
+		close(h.idle)
+	}
+}
+
+// stopped refuses new handlers, and is closed once none is running.
+func (h *handlers) stopped() <-chan struct{} {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.closing {
+		h.closing = true
+		h.idle = make(chan struct{})
+		if h.running == 0 {
+			close(h.idle)
+		}
+	}
+	return h.idle
+}
+
+func (h *handlers) count() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.running
 }
 
 // storageFlags are the settings that say where model files are kept. serve

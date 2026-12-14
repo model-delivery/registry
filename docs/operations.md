@@ -1257,11 +1257,14 @@ download cut short, as it would be by a failed fetch (see
 [the first download](#the-first-download-of-a-file)). A backup that was
 cut short stores nothing.
 
-A transfer still running after 30 seconds is cut off. Uploads cut off this
-way leave nothing visible: the part received is cleared from `tmp/` at the
-next start. Give the process at least that long before it is killed (on
-Kubernetes, the default `terminationGracePeriodSeconds` of 30 is the
-minimum that makes sense; raise it a little).
+A request still running after 30 seconds is cut off: its connection is
+closed and the work it started (a mirror, a verify run, an upload) is
+cancelled. The server then waits up to 10 seconds more for that work to
+stop before it closes its database, and logs an error if some of it has
+not. Uploads cut off this way leave nothing visible: the part received is
+cleared from `tmp/` at the next start. Give the process at least 40
+seconds before it is killed (on Kubernetes, raise
+`terminationGracePeriodSeconds` from its default of 30 to 45 or so).
 
 ## Upgrading
 

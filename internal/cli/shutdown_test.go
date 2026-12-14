@@ -171,7 +171,7 @@ func TestServeStopsItsOwnWorkBeforeTheRegistryCloses(t *testing.T) { //nolint:pa
 	served := make(chan error, 1)
 	go func() {
 		served <- serve(ctx, &http.Server{Handler: handler, ReadHeaderTimeout: readHeaderTimeout}, ln, handler,
-			func(ctx context.Context) { runBackups(ctx, reg, tick, 0, log) }, grace, log)
+			func(ctx context.Context) { runBackups(ctx, reg, tick, 0, log) }, stopLimits{grace: grace, final: grace}, log)
 	}()
 
 	// A client asks for a file the registry has to fetch, and waits.
@@ -247,5 +247,150 @@ func TestServeStopsItsOwnWorkBeforeTheRegistryCloses(t *testing.T) { //nolint:pa
 	// The backup that was cut short stored nothing.
 	if list, err := fs.ListArchives(context.Background()); err != nil || len(list) != 0 {
 		t.Fatalf("backups stored = %v, %v; want none", list, err)
+	}
+}
+
+// lockedBuffer is a log destination that handlers on other goroutines may
+// write to while the test reads it.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf strings.Builder
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// A request still running when the grace period ends is cut off: its
+// context is cancelled, and serve returns only once its handler has, so
+// that the registry is not closed under it. One that ends within the grace
+// period is left to finish. A handler that ignores its cancellation is
+// waited for a bounded time, and then reported.
+func TestServeStopsRequestsBeforeTheRegistryCloses(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		limits stopLimits
+		// release is when the test lets the handler finish by itself:
+		// "during the grace", or "never".
+		release string
+		// obeys is whether the handler returns when its context ends.
+		obeys bool
+		// wantCancelled says the handler's context was cancelled when it
+		// returned; wantReturned that it had returned when serve did.
+		wantCancelled, wantReturned bool
+		wantLog                     string
+	}{
+		{name: "a request that outlives the grace is cancelled and waited for",
+			limits: stopLimits{grace: 20 * time.Millisecond, final: 10 * time.Second}, release: "never", obeys: true,
+			wantCancelled: true, wantReturned: true, wantLog: "grace period is over"},
+		{name: "a request that ends within the grace is left to finish",
+			limits: stopLimits{grace: 10 * time.Second, final: 10 * time.Second}, release: "during the grace", obeys: true,
+			wantCancelled: false, wantReturned: true},
+		{name: "a handler that ignores its cancellation is waited for, then reported",
+			limits: stopLimits{grace: 20 * time.Millisecond, final: 50 * time.Millisecond}, release: "never", obeys: false,
+			wantReturned: false, wantLog: "did not return"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fs, err := blob.NewFS(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			reg, err := registry.Open(t.TempDir(), fs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = reg.Close() })
+			logs := &lockedBuffer{}
+			log := slog.New(slog.NewTextHandler(logs, nil))
+			handler := server.New(reg, server.Config{AnonymousRead: true, Logger: log})
+
+			started, release := make(chan struct{}), make(chan struct{})
+			var returned, cancelled atomic.Bool
+			var releaseOnce sync.Once
+			letGo := func() { releaseOnce.Do(func() { close(release) }) }
+			t.Cleanup(letGo) // a handler left running is let go at the end
+			slow := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				close(started)
+				done := r.Context().Done()
+				if !tc.obeys {
+					done = nil
+				}
+				select {
+				case <-done:
+				case <-release:
+				}
+				cancelled.Store(r.Context().Err() != nil)
+				w.WriteHeader(http.StatusOK)
+				returned.Store(true)
+			})
+
+			ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, stop := context.WithCancel(context.Background())
+			defer stop()
+			served := make(chan error, 1)
+			var returnedWhenServed atomic.Bool
+			go func() {
+				err := serve(ctx, &http.Server{Handler: slow, ReadHeaderTimeout: readHeaderTimeout}, ln, handler, nil, tc.limits, log)
+				returnedWhenServed.Store(returned.Load())
+				served <- err
+			}()
+			answered := make(chan int, 1)
+			go func() {
+				req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://"+ln.Addr().String()+"/slow", nil)
+				resp, err := http.DefaultClient.Do(req)
+				if err != nil {
+					answered <- 0
+					return
+				}
+				_ = resp.Body.Close()
+				answered <- resp.StatusCode
+			}()
+			select {
+			case <-started:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the request never reached its handler")
+			}
+
+			stop()
+			if tc.release == "during the grace" {
+				letGo()
+			}
+			select {
+			case err := <-served:
+				if err != nil {
+					t.Fatalf("serve: %v", err)
+				}
+			case <-time.After(20 * time.Second):
+				t.Fatal("serve did not return")
+			}
+			if got := returnedWhenServed.Load(); got != tc.wantReturned {
+				t.Fatalf("the handler had returned when serve did: %v, want %v", got, tc.wantReturned)
+			}
+			if tc.wantReturned && cancelled.Load() != tc.wantCancelled {
+				t.Fatalf("the handler's context was cancelled: %v, want %v", cancelled.Load(), tc.wantCancelled)
+			}
+			if tc.release == "during the grace" {
+				if status := <-answered; status != http.StatusOK {
+					t.Fatalf("the request was answered %d, want 200", status)
+				}
+			}
+			if tc.wantLog != "" && !strings.Contains(logs.String(), tc.wantLog) {
+				t.Fatalf("the log does not say %q:\n%s", tc.wantLog, logs.String())
+			}
+		})
 	}
 }

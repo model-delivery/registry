@@ -86,6 +86,14 @@ Knowing the design helps you deploy it safely.
   other bytes.
 - Keep pull-through caching out of repositories that were created in the
   registry: a repository you pushed is never added to from the upstream.
+- Have `modelctl pull` write each file of a revision under its own name,
+  inside the directory it was given. Before writing anything it refuses a
+  revision with a path that leaves the directory, a name Windows keeps for
+  a device (`CON`, `NUL`, `COM1.bin`, ...), or two paths the local file
+  system would take for one file (names that differ only in letter case,
+  where the file system ignores case). On Windows it also refuses a name
+  that ends in a dot or a space, which Windows would write under another
+  name.
 
 **It does not:**
 

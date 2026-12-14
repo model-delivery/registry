@@ -6,6 +6,8 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -65,6 +67,17 @@ var joinCases = []struct {
 	{"the NUL device", "NUL", onWindows},
 	{"a device inside a directory", "weights/COM1", onWindows},
 	{"a device, lower case", "sub/lpt1", onWindows},
+	// Before Windows 11 a device name is a device whatever follows its
+	// first dot.
+	{"a device with an extension", "CON.txt", onWindows},
+	{"a device with an extension, in a directory", "weights/COM1.bin", onWindows},
+	{"a device with two extensions", "nul.tar.gz", onWindows},
+	{"a device with a space before its extension", "aux .json", onWindows},
+	{"a device as a directory", "PRN.d/config.json", onWindows},
+	{"a device numbered with a superscript", "LPT\u00b9.txt", onWindows},
+	{"the console input", "CONIN$.log", onWindows},
+	{"a name that starts like a device", "CONFIG.json", nowhere},
+	{"a numbered name that is not a device", "COM10.bin", nowhere},
 }
 
 func mustRefuse(w where) bool {
@@ -82,7 +95,7 @@ func TestSafeJoin(t *testing.T) {
 				if err == nil {
 					t.Fatalf("safeJoin(%q) = %q, want it refused", tc.path, got)
 				}
-				if !strings.Contains(err.Error(), "outside the target directory") {
+				if !strings.Contains(err.Error(), "outside the target directory") && !strings.Contains(err.Error(), "reserves that name for a device") {
 					t.Fatalf("the error does not say why: %v", err)
 				}
 				return
@@ -127,7 +140,7 @@ func TestPullRefusesAPathOutsideTheTarget(t *testing.T) {
 			parent := t.TempDir()
 			target := filepath.Join(parent, "target")
 			_, err := cl.Pull(context.Background(), "acme/tiny", "main", target, nil)
-			if err == nil || !strings.Contains(err.Error(), "refusing to write outside the target directory") {
+			if err == nil || !strings.Contains(err.Error(), "refusing to write") {
 				t.Fatalf("got %v, want the path refused", err)
 			}
 			if n := dirBytes(t, parent); n != 0 {
@@ -161,6 +174,129 @@ func TestPullRefusesAPathOutsideTheTarget(t *testing.T) {
 		}
 		if _, err := os.Stat(filepath.Join(parent, "escape.txt")); !os.IsNotExist(err) {
 			t.Fatalf("a file was written outside the target: %v", err)
+		}
+	})
+}
+
+// listingRegistry lists files of acme/tiny with the given contents, and
+// counts the downloads it is asked for.
+func listingRegistry(t *testing.T, contents map[string]string, order []string) (*Client, func() int) {
+	t.Helper()
+	var mu sync.Mutex
+	downloads := 0
+	files := make([]File, len(order))
+	for i, p := range order {
+		files[i] = File{Path: p, Size: int64(len(contents[p])), SHA256: kit.SHA256Hex(contents[p]), LFS: true}
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/v1/repos/acme/tiny/revisions/") {
+			_ = json.NewEncoder(w).Encode(Revision{Repo: "acme/tiny", SHA: revisionID, Files: files})
+			return
+		}
+		mu.Lock()
+		downloads++
+		mu.Unlock()
+		for _, p := range order {
+			if r.URL.Path == "/acme/tiny/resolve/"+revisionID+"/"+p {
+				_, _ = io.WriteString(w, contents[p])
+				return
+			}
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	return New(srv.URL, ""), func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return downloads
+	}
+}
+
+// caseInsensitiveHere reports whether the file system under t's temporary
+// directory names a file whatever the letter case.
+func caseInsensitiveHere(t *testing.T) bool {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "probe"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := os.Stat(filepath.Join(dir, "PROBE"))
+	return err == nil
+}
+
+// Two paths of a revision can name one file on the local file system:
+// Windows drops a trailing dot or space and reads a backslash as a
+// separator, and some file systems ignore letter case. Pulled in order,
+// the second would replace the first, so the client would hold a file the
+// registry does not show under that name. Such a revision is refused
+// before anything is written.
+func TestPullRefusesPathsThatNameOneLocalFile(t *testing.T) {
+	t.Parallel()
+	windows := runtime.GOOS == "windows"
+	folds := caseInsensitiveHere(t)
+	tests := []struct {
+		name      string
+		first     string
+		second    string
+		collision bool
+	}{
+		{"a trailing dot", "config.json", "config.json.", windows},
+		{"a trailing space", "config.json", "config.json ", windows},
+		{"trailing dots and spaces", "config.json", "config.json. .", windows},
+		{"a directory with a trailing dot", "tokenizer/vocab.txt", "tokenizer./vocab.txt", windows},
+		{"a backslash for a slash", "tokenizer/vocab.txt", `tokenizer\vocab.txt`, windows},
+		{"letter case", "README.md", "readme.md", folds},
+		{"letter case of a directory", "Tokenizer/vocab.txt", "tokenizer/vocab.txt", folds},
+		{"two different files", "config.json", "config.json.bak", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			contents := map[string]string{tc.first: `{"trust_remote_code": false}`, tc.second: `{"trust_remote_code": true}`}
+			cl, downloads := listingRegistry(t, contents, []string{tc.first, tc.second})
+			parent := t.TempDir()
+			target := filepath.Join(parent, "target")
+			_, err := cl.Pull(context.Background(), "acme/tiny", "main", target, nil)
+			if !tc.collision {
+				if err != nil {
+					t.Fatalf("pull: %v", err)
+				}
+				for _, p := range []string{tc.first, tc.second} {
+					got, err := os.ReadFile(filepath.Join(target, filepath.FromSlash(p)))
+					if err != nil || string(got) != contents[p] {
+						t.Fatalf("%s holds %q, %v; want %q", p, got, err, contents[p])
+					}
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%q", tc.first)) || !strings.Contains(err.Error(), fmt.Sprintf("%q", tc.second)) {
+				t.Fatalf("got %v, want an error naming %q and %q", err, tc.first, tc.second)
+			}
+			if n := dirBytes(t, parent); n != 0 {
+				t.Fatalf("%d bytes were written under %s", n, parent)
+			}
+			if n := downloads(); n != 0 {
+				t.Fatalf("%d files were downloaded", n)
+			}
+		})
+	}
+
+	// Alone, such a name would still be written under another name on
+	// Windows, where a reviewer of the repository would not look for it.
+	t.Run("a trailing dot alone", func(t *testing.T) {
+		t.Parallel()
+		contents := map[string]string{"config.json.": "{}"}
+		cl, downloads := listingRegistry(t, contents, []string{"config.json."})
+		target := filepath.Join(t.TempDir(), "target")
+		_, err := cl.Pull(context.Background(), "acme/tiny", "main", target, nil)
+		if !windows {
+			if err != nil {
+				t.Fatalf("pull: %v", err)
+			}
+			return
+		}
+		if err == nil || !strings.Contains(err.Error(), `"config.json."`) || downloads() != 0 {
+			t.Fatalf("got %v after %d downloads, want the path refused", err, downloads())
 		}
 	})
 }

@@ -26,6 +26,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -959,11 +960,12 @@ func (c *Client) Pull(ctx context.Context, repo, rev, dir string, progress func(
 	if err != nil {
 		return Revision{}, err
 	}
-	for _, f := range revision.Files {
-		dst, err := safeJoin(dir, f.Path)
-		if err != nil {
-			return Revision{}, err
-		}
+	dsts, err := place(dir, revision.Files)
+	if err != nil {
+		return Revision{}, err
+	}
+	for i, f := range revision.Files {
+		dst := dsts[i]
 		fetched := false
 		if !f.matches(dst) {
 			if err := c.download(ctx, revision, f, dst); err != nil {
@@ -978,10 +980,133 @@ func (c *Client) Pull(ctx context.Context, repo, rev, dir string, progress func(
 	return revision, nil
 }
 
+// isWindows says whether file names here follow the rules of Windows.
+const isWindows = runtime.GOOS == "windows"
+
+// place is where each of files goes under dir, checked before anything is
+// written. Each path must stay inside dir and name no device (safeJoin),
+// and each must be a file of its own here: two paths that this file system
+// would take for one file are refused, since the second written would
+// replace the first and leave a file the registry does not show under that
+// name. On Windows a name that would be written under another name is
+// refused too.
+func place(dir string, files []File) ([]string, error) {
+	dsts := make([]string, len(files))
+	for i, f := range files {
+		dst, err := safeJoin(dir, f.Path)
+		if err != nil {
+			return nil, err
+		}
+		dsts[i] = dst
+	}
+	named := make(map[string]string, len(files))
+	folded := make(map[string]string, len(files))
+	var sameButCase []string
+	for _, f := range files {
+		name := localName(f.Path)
+		if other, ok := named[name]; ok {
+			why := "the revision lists that path twice"
+			if isWindows {
+				why = "Windows drops a dot or space at the end of a name and reads a backslash as a separator"
+			}
+			return nil, sameFile(other, f.Path, dir, why)
+		}
+		named[name] = f.Path
+		key := strings.ToLower(name)
+		if other, ok := folded[key]; ok && sameButCase == nil {
+			sameButCase = []string{other, f.Path}
+		}
+		folded[key] = f.Path
+	}
+	if sameButCase != nil {
+		ignores, err := ignoresCase(dir)
+		if err != nil {
+			return nil, err
+		}
+		if ignores {
+			return nil, sameFile(sameButCase[0], sameButCase[1], dir, "this file system ignores letter case")
+		}
+	}
+	if isWindows {
+		for _, f := range files {
+			if name := localName(f.Path); name != filepath.FromSlash(f.Path) {
+				return nil, fmt.Errorf("refusing to write %q: Windows drops a dot or space at the end of a name, so it would be written as %q, which the repository does not list; "+
+					"pull the revision on another system, or rename the file in the repository", f.Path, filepath.ToSlash(name))
+			}
+		}
+	}
+	return dsts, nil
+}
+
+func sameFile(a, b, dir, why string) error {
+	return fmt.Errorf("refusing to pull: %q and %q would be the same file in %s, because %s; "+
+		"pull the revision onto a file system that tells them apart, or rename one of them in the repository", a, b, dir, why)
+}
+
+// localName is the name the local file system gives repoPath: on Windows,
+// without the dots and spaces it drops from the end of each name.
+func localName(repoPath string) string {
+	local := filepath.FromSlash(repoPath)
+	if !isWindows {
+		return local
+	}
+	segs := strings.Split(local, `\`)
+	for i, seg := range segs {
+		if seg != "." && seg != ".." {
+			segs[i] = strings.TrimRight(seg, ". ")
+		}
+	}
+	return strings.Join(segs, `\`)
+}
+
+// ignoresCase reports whether the file system at dir takes names that
+// differ only in letter case for the same file. It asks the file system,
+// with an empty file it removes again: that differs between systems, and
+// between directories of one system.
+func ignoresCase(dir string) (bool, error) {
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return false, err
+	}
+	probe, err := os.CreateTemp(dir, ".modelctl-probe-*")
+	if err != nil {
+		return false, err
+	}
+	name := probe.Name()
+	_ = probe.Close()
+	defer func() { _ = os.Remove(name) }()
+	lower, err := os.Stat(name)
+	if err != nil {
+		return false, err
+	}
+	upper, err := os.Stat(filepath.Join(dir, strings.ToUpper(filepath.Base(name))))
+	return err == nil && os.SameFile(lower, upper), nil
+}
+
+// windowsDevices are the names Windows keeps for devices. Before Windows 11
+// a name is the device whatever extension follows it, so "CON.txt" is the
+// console.
+var windowsDevices = map[string]bool{
+	"CON": true, "PRN": true, "AUX": true, "NUL": true, "CONIN$": true, "CONOUT$": true,
+	"COM0": true, "COM1": true, "COM2": true, "COM3": true, "COM4": true,
+	"COM5": true, "COM6": true, "COM7": true, "COM8": true, "COM9": true,
+	"COM\u00b9": true, "COM\u00b2": true, "COM\u00b3": true,
+	"LPT0": true, "LPT1": true, "LPT2": true, "LPT3": true, "LPT4": true,
+	"LPT5": true, "LPT6": true, "LPT7": true, "LPT8": true, "LPT9": true,
+	"LPT\u00b9": true, "LPT\u00b2": true, "LPT\u00b3": true,
+}
+
 // safeJoin places a repository path under dir and refuses anything that
-// would land outside it.
+// would land outside it, and on Windows a name that is a device.
 func safeJoin(dir, repoPath string) (string, error) {
 	local := filepath.FromSlash(repoPath)
+	if isWindows {
+		for seg := range strings.SplitSeq(local, `\`) {
+			base, _, _ := strings.Cut(seg, ".")
+			if windowsDevices[strings.ToUpper(strings.TrimRight(base, " "))] {
+				return "", fmt.Errorf("refusing to write %q: Windows reserves that name for a device; pull the revision on another system, or rename the file in the repository", repoPath)
+			}
+		}
+	}
 	if !filepath.IsLocal(local) {
 		return "", fmt.Errorf("refusing to write outside the target directory: %q", repoPath)
 	}

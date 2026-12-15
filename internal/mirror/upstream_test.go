@@ -544,10 +544,52 @@ func TestIsLocal(t *testing.T) {
 		"172.32.0.1":       false,
 		"2606:4700::1111":  false,
 		"::ffff:8.8.8.8":   false,
+
+		// Ranges net/netip does not name.
+		"0.1.2.3":         true, // this network
+		"100.64.0.1":      true, // shared address space
+		"100.100.100.200": true, // a cloud metadata service in it
+		"100.127.255.255": true,
+		"100.63.255.255":  false, // just below it
+		"100.128.0.0":     false, // just above it
+		"192.0.0.170":     true,  // IETF protocol assignments
+		"192.0.1.1":       false,
+		"198.18.0.1":      true, // benchmarking
+		"198.19.255.255":  true,
+		"198.20.0.0":      false,
+		"224.0.1.1":       true, // multicast
+		"239.255.255.250": true,
+		"ff05::1":         true,
+		"240.0.0.1":       true, // reserved
+		"255.255.255.255": true,
+		"fec0::1":         true, // site-local
+
+		// IPv4 inside IPv6: judged by the IPv4 address it reaches.
+		"::127.0.0.1":         true, // IPv4-compatible, deprecated: refused whatever it holds
+		"::8.8.8.8":           true,
+		"64:ff9b::10.0.0.1":   true, // NAT64 of a private address
+		"64:ff9b::127.0.0.1":  true,
+		"64:ff9b::100.64.0.1": true,
+		"64:ff9b::8.8.8.8":    false, // NAT64 of a public one
+		"64:ff9b:1::a00:1":    true,  // local-use NAT64: refused whole
+		"2002:a00:1::1":       true,  // 6to4 of 10.0.0.1
+		"2002:7f00:1::1":      true,  // 6to4 of 127.0.0.1
+		"2002:a9fe:a9fe::1":   true,  // 6to4 of 169.254.169.254
+		"2002:808:808::1":     false, // 6to4 of 8.8.8.8
 	}
 	for addr, want := range tests {
 		if got := isLocal(netip.MustParseAddr(addr)); got != want {
 			t.Errorf("isLocal(%s) = %v, want %v", addr, got, want)
+		}
+	}
+	for _, r := range localRanges {
+		if r.why == "" || !r.prefix.IsValid() {
+			t.Errorf("%s: every range says why it is there", r.prefix)
+		}
+	}
+	for _, r := range embeddedIPv4 {
+		if r.why == "" || r.at+4 > 16 {
+			t.Errorf("%s: every range says why it is there, and where its IPv4 address is", r.prefix)
 		}
 	}
 }

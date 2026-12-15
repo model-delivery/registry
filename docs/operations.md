@@ -633,7 +633,9 @@ Model Delivery registry, which is how you copy models between registries.
 
 The upstream may be on a private network or on the same machine. What it
 may not do is redirect the registry to a *different* host on a loopback,
-private or link-local address: such a redirect is refused, so that a hub
+private, link-local, shared (`100.64.0.0/10`), multicast or reserved
+address, or an IPv6 address that stands for one of those (NAT64, 6to4):
+such a redirect is refused, so that a hub
 which is compromised or impersonated cannot make the registry fetch from
 services only your network can reach. Redirects to public hosts, which is
 how hubs hand out file content, are followed, without the upstream token.

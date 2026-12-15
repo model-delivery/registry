@@ -315,7 +315,9 @@ as if it were the only one:
   past a bound is refused as the upstream's failure, not cut short.
 - A redirect to another host is followed, since hubs keep file content on
   separate storage hosts, but not if that host is a loopback, private,
-  link-local or unspecified address. The check is made against the
+  link-local, unspecified, shared, multicast or reserved address, or an
+  IPv6 address that stands for one (NAT64, 6to4); `isLocal` in
+  `internal/mirror/guard.go` has the list. The check is made against the
   address the connection is actually opened to, so a host name that
   resolves to a private address is refused too. A configured upstream's
   own address is allowed for that upstream only: to a redirect from

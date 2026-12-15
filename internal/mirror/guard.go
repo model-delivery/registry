@@ -29,8 +29,8 @@ import (
 // was made for (another configured upstream's included):
 //
 //   - never carries the upstream token (Upstream.get), and
-//   - is refused if it leads to a loopback, private, link-local or
-//     unspecified address.
+//   - is refused if it leads to a loopback, private, link-local,
+//     unspecified, shared or reserved address (isLocal).
 //
 // The second rule is applied twice. A host written as an IP literal is
 // refused before anything is sent, and so is a host that is not plain ASCII.
@@ -59,11 +59,60 @@ func dialAddr(u *url.URL) string {
 }
 
 // isLocal reports whether a is an address that only this machine or its
-// own network can reach.
+// own network can reach, or one that no public host has.
+//
+// net/netip names loopback (127.0.0.0/8, ::1), private (10.0.0.0/8,
+// 172.16.0.0/12, 192.168.0.0/16, fc00::/7), link-local (169.254.0.0/16,
+// fe80::/10, and the multicast ones) and unspecified addresses. The ranges
+// it does not name are in localRanges, and an address that carries an IPv4
+// address for a translator to reach is judged by that address
+// (embeddedIPv4).
 func isLocal(a netip.Addr) bool {
 	a = a.Unmap().WithZone("")
-	return a.IsLoopback() || a.IsPrivate() || a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() ||
-		a.IsInterfaceLocalMulticast() || a.IsUnspecified()
+	if a.IsLoopback() || a.IsPrivate() || a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() ||
+		a.IsInterfaceLocalMulticast() || a.IsUnspecified() || a.IsMulticast() {
+		return true
+	}
+	for _, r := range localRanges {
+		if r.prefix.Contains(a) {
+			return true
+		}
+	}
+	for _, r := range embeddedIPv4 {
+		if r.prefix.Contains(a) {
+			b := a.As16()
+			return isLocal(netip.AddrFrom4([4]byte(b[r.at : r.at+4])))
+		}
+	}
+	return false
+}
+
+// localRanges are refused whole, beside what net/netip names. Multicast
+// (224.0.0.0/4, ff00::/8) is refused through IsMulticast.
+var localRanges = []struct {
+	prefix netip.Prefix
+	why    string
+}{
+	{netip.MustParsePrefix("0.0.0.0/8"), "this network; some systems connect it to this machine"},
+	{netip.MustParsePrefix("100.64.0.0/10"), "shared address space: carrier-grade NAT, overlay networks, some cloud metadata services"},
+	{netip.MustParsePrefix("192.0.0.0/24"), "IETF protocol assignments, not for public hosts"},
+	{netip.MustParsePrefix("198.18.0.0/15"), "benchmarking networks, used inside some networks"},
+	{netip.MustParsePrefix("240.0.0.0/4"), "reserved, and the broadcast address"},
+	{netip.MustParsePrefix("::/96"), "IPv4-compatible IPv6 (::a.b.c.d), deprecated and not routed"},
+	{netip.MustParsePrefix("64:ff9b:1::/48"), "NAT64 for local use; where the IPv4 address sits in it is up to the network"},
+	{netip.MustParsePrefix("fec0::/10"), "site-local, deprecated but still honoured by some networks"},
+}
+
+// embeddedIPv4 are ranges whose addresses stand for an IPv4 address, which
+// a translator or relay then reaches. The four bytes from at are that
+// address, and it is what is judged.
+var embeddedIPv4 = []struct {
+	prefix netip.Prefix
+	at     int
+	why    string
+}{
+	{netip.MustParsePrefix("64:ff9b::/96"), 12, "NAT64, well-known prefix: the last 32 bits"},
+	{netip.MustParsePrefix("2002::/16"), 2, "6to4: the 32 bits after the prefix"},
 }
 
 // hopKey marks a request's context as a hop away from the upstream it was
@@ -92,7 +141,7 @@ func guardHop(ctx context.Context, target *url.URL) (context.Context, error) {
 		}
 	}
 	if ip, err := netip.ParseAddr(strings.TrimSuffix(host, ".")); err == nil && isLocal(ip) {
-		return nil, fmt.Errorf("%w: it redirected to %s, a loopback, private or link-local address", ErrUnsafeUpstream, target.Host)
+		return nil, fmt.Errorf("%w: it redirected to %s, a local or reserved address", ErrUnsafeUpstream, target.Host)
 	}
 	return context.WithValue(ctx, hopKey{}, &hop{}), nil
 }
@@ -207,7 +256,7 @@ func refuseLocal(local func(netip.Addr) bool) func(string, string, syscall.RawCo
 			return fmt.Errorf("%w: cannot tell where %q leads", ErrUnsafeUpstream, address)
 		}
 		if local(ap.Addr()) {
-			return fmt.Errorf("%w: it redirected to a host at %s, a loopback, private or link-local address", ErrUnsafeUpstream, ap.Addr())
+			return fmt.Errorf("%w: it redirected to a host at %s, a local or reserved address", ErrUnsafeUpstream, ap.Addr())
 		}
 		return nil
 	}

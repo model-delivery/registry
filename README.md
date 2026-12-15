@@ -199,7 +199,11 @@ modelctl restore <file>|--latest    put a backup back (registry stopped)
 ```
 
 Client commands read `MODELCTL_ENDPOINT` (default `http://localhost:8080`)
-and `MODELCTL_TOKEN`. Every one accepts `--json` for scripts. `mirror`,
+and `MODELCTL_TOKEN`. Every one accepts `--json` for scripts, and then
+prints the registry's answer as it was sent (see [docs/api.md](docs/api.md);
+for `mirror`, the stream's last line; for `inspect --revision`, both answers, as
+`repository` and `revision`). `pull`, `token revoke`, `follow stop`,
+`backup download` and `verify` print a document of their own. `mirror`,
 `push`, `pull`, `list`, `inspect`, `delete`, `follow stop` and `sync` work
 on models unless given `--repo-type dataset`, the same flag `hf download`
 and `hf upload` take.

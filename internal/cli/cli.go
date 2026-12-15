@@ -391,7 +391,7 @@ func cmdMirror(e *env, args []string) error {
 		return err
 	}
 	if c.jsonOut {
-		if err := c.printJSON(done); err != nil {
+		if err := c.printJSON(done.Raw); err != nil {
 			return err
 		}
 	} else {
@@ -453,7 +453,7 @@ func cmdPush(e *env, args []string) error {
 		return err
 	}
 	if c.jsonOut {
-		return c.printJSON(res)
+		return c.printJSON(res.Raw)
 	}
 	fmt.Fprintf(e.stdout, "Pushed %s at revision %s (%s)\n", shown(res.Repo, res.RepoType), res.SHA, *branch)
 	return nil
@@ -565,7 +565,7 @@ func cmdInspect(e *env, args []string) error {
 	}
 	if c.jsonOut {
 		if rev != nil {
-			return c.printJSON(map[string]any{"repository": d.Raw, "revision": rev})
+			return c.printJSON(map[string]any{"repository": d.Raw, "revision": rev.Raw})
 		}
 		return c.printJSON(d.Raw)
 	}

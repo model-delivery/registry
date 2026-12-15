@@ -113,6 +113,21 @@ const (
 	backupDoc     = `{"backup":{"name":"registry-20261118T100000Z.db","size":40960,"created_at":"2026-11-18T10:00:00Z"},"contents":{"schema_version":2,"repos":1,"revisions":2,"size":40960}}`
 	backupWarnDoc = `{"backup":{"name":"registry-20261118T100000Z.db","size":40960,"created_at":"2026-11-18T10:00:00Z"},"contents":{"schema_version":2,"repos":1,"revisions":2,"size":40960},"warning":"old backups could not be removed"}`
 	backupsDoc    = `{"backups":[{"name":"registry-20261118T100000Z.db","size":40960,"created_at":"2026-11-18T10:00:00Z","checksum":"abc"}]}`
+	// revisionDoc lists a file that is fetched (no "pending" field) and one
+	// that is not.
+	revisionDoc = `{"repo":"acme/tiny","sha":"409918bc00000000000000000000000000000000","source":"mirror","zeta_new":1,` +
+		`"created_at":"2026-11-18T10:00:00Z","files":[{"path":"config.json","size":2,"sha256":"aa","git_oid":"bb","lfs":true},` +
+		`{"path":"model.bin","size":9,"sha256":"cc","git_oid":"dd","lfs":true,"pending":true}]}`
+	// commitDoc is the revision a push recorded, as the registry answers it.
+	commitDoc = `{"repo":"acme/tiny","sha":"409918bc00000000000000000000000000000000","message":"first","source":"push",` +
+		`"created_at":"2026-11-18T10:00:00Z","zeta_new":true}`
+	// The last line of a mirror, and of a mirror of every ref. Fields left
+	// out by the registry (reused_bytes here) stay out.
+	mirrorDoneDoc = `{"event":"done","repo":"acme/tiny","sha":"409918bc00000000000000000000000000000000","ref":"main",` +
+		`"files":2,"bytes":11,"downloaded_bytes":11,"zeta_new":"x"}`
+	refsDoneDoc = `{"event":"done","repo":"acme/tiny","bytes":11,"downloaded_bytes":11,` +
+		`"refs":[{"name":"main","kind":"branch","outcome":"mirrored","sha":"409918bc00000000000000000000000000000000"}],"zeta_new":[]}`
+	mirrorStartLine = `{"event":"start","repo":"acme/tiny","sha":"409918bc00000000000000000000000000000000","files":2,"bytes":11}`
 )
 
 // --json prints the registry's document as it arrived. That is what it did
@@ -120,28 +135,54 @@ const (
 // the document into a type first.
 func TestJSONOutputIsTheRegistrysDocument(t *testing.T) {
 	t.Parallel()
+	// A directory to push, whose one file the registry already holds.
+	pushDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(pushDir, "config.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const emptyObjectSHA256 = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a" // of "{}"
+
 	tests := []struct {
 		args     []string
 		route    string
 		document string
+		// body, when set, is what the route answers in place of document:
+		// a stream of lines whose last is the document.
+		body  string
+		extra map[string]answer
 	}{
-		{[]string{"list"}, "GET /api/v1/repos", reposDoc},
-		{[]string{"list"}, "GET /api/v1/repos", `{"repos":[]}`},
-		{[]string{"inspect", "acme/tiny"}, "GET /api/v1/repos/acme/tiny", repoDoc},
-		{[]string{"delete", "acme/tiny", "--yes"}, "DELETE /api/v1/repos/acme/tiny", freedDoc},
-		{[]string{"delete", "acme/tiny", "--yes"}, "DELETE /api/v1/repos/acme/tiny", freedWarnDoc},
-		{[]string{"gc"}, "POST /api/v1/gc", freedDoc},
-		{[]string{"gc"}, "POST /api/v1/gc", freedWarnDoc},
-		{[]string{"token", "create", "ci", "--role", "write"}, "POST /api/v1/tokens", tokenDoc},
-		{[]string{"token", "list"}, "GET /api/v1/tokens", tokensDoc},
-		{[]string{"backup", "now"}, "POST /api/v1/backups", backupDoc},
-		{[]string{"backup", "now"}, "POST /api/v1/backups", backupWarnDoc},
-		{[]string{"backup", "list"}, "GET /api/v1/backups", backupsDoc},
+		{[]string{"mirror", "acme/tiny"}, "POST /api/v1/mirror", mirrorDoneDoc, mirrorStartLine + "\n" + mirrorDoneDoc + "\n", nil},
+		{[]string{"mirror", "acme/tiny", "--all-refs"}, "POST /api/v1/mirror", refsDoneDoc, mirrorStartLine + "\n" + refsDoneDoc + "\n", nil},
+		{[]string{"push", pushDir, "acme/tiny"}, "POST /api/v1/repos/acme/tiny/commits", commitDoc, "",
+			map[string]answer{"HEAD /api/v1/blobs/" + emptyObjectSHA256: {}}},
+		{[]string{"inspect", "acme/tiny", "--revision", "main"}, "GET /api/v1/repos/acme/tiny/revisions/main",
+			`{"repository":` + repoDoc + `,"revision":` + revisionDoc + `}`, revisionDoc,
+			map[string]answer{"GET /api/v1/repos/acme/tiny": {body: repoDoc}}},
+		{[]string{"list"}, "GET /api/v1/repos", reposDoc, "", nil},
+		{[]string{"list"}, "GET /api/v1/repos", `{"repos":[]}`, "", nil},
+		{[]string{"inspect", "acme/tiny"}, "GET /api/v1/repos/acme/tiny", repoDoc, "", nil},
+		{[]string{"delete", "acme/tiny", "--yes"}, "DELETE /api/v1/repos/acme/tiny", freedDoc, "", nil},
+		{[]string{"delete", "acme/tiny", "--yes"}, "DELETE /api/v1/repos/acme/tiny", freedWarnDoc, "", nil},
+		{[]string{"gc"}, "POST /api/v1/gc", freedDoc, "", nil},
+		{[]string{"gc"}, "POST /api/v1/gc", freedWarnDoc, "", nil},
+		{[]string{"token", "create", "ci", "--role", "write"}, "POST /api/v1/tokens", tokenDoc, "", nil},
+		{[]string{"token", "list"}, "GET /api/v1/tokens", tokensDoc, "", nil},
+		{[]string{"backup", "now"}, "POST /api/v1/backups", backupDoc, "", nil},
+		{[]string{"backup", "now"}, "POST /api/v1/backups", backupWarnDoc, "", nil},
+		{[]string{"backup", "list"}, "GET /api/v1/backups", backupsDoc, "", nil},
 	}
 	for _, tc := range tests {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			t.Parallel()
-			reg := newScripted(t, map[string]answer{tc.route: {body: tc.document}})
+			body := tc.document
+			if tc.body != "" {
+				body = tc.body
+			}
+			answers := map[string]answer{tc.route: {body: body}}
+			for route, a := range tc.extra {
+				answers[route] = a
+			}
+			reg := newScripted(t, answers)
 			code, out, errOut := reg.run(t, nil, append(tc.args, "--json")...)
 			if code != 0 {
 				t.Fatalf("code %d: %s", code, errOut)
@@ -167,46 +208,6 @@ func TestJSONOutputIsTheRegistrysDocument(t *testing.T) {
 		const want = "{\n  \"name\": \"ci\",\n  \"role\": \"write\",\n  \"token\": \"md_0123\",\n  \"expires\": null\n}\n"
 		if out != want {
 			t.Fatalf("printed %q, want %q", out, want)
-		}
-	})
-
-	t.Run("inspect --revision wraps the two documents as before", func(t *testing.T) {
-		t.Parallel()
-		reg := newScripted(t, map[string]answer{
-			"GET /api/v1/repos/acme/tiny":                {body: repoDoc},
-			"GET /api/v1/repos/acme/tiny/revisions/main": {body: `{"repo":"acme/tiny","sha":"409918bc00000000000000000000000000000000","files":[{"path":"config.json","size":2,"sha256":"aa","git_oid":"bb","lfs":true}]}`},
-		})
-		code, out, errOut := reg.run(t, nil, "inspect", "acme/tiny", "--revision", "main", "--json")
-		if code != 0 {
-			t.Fatalf("code %d: %s", code, errOut)
-		}
-		var doc struct {
-			Repository json.RawMessage `json:"repository"`
-			Revision   struct {
-				Repo  string `json:"repo"`
-				SHA   string `json:"sha"`
-				Files []struct {
-					Path    string `json:"path"`
-					Pending *bool  `json:"pending"`
-				} `json:"files"`
-			} `json:"revision"`
-		}
-		if err := json.Unmarshal([]byte(out), &doc); err != nil {
-			t.Fatalf("not JSON: %v\n%s", err, out)
-		}
-		var got, want bytes.Buffer
-		if err := json.Compact(&got, doc.Repository); err != nil {
-			t.Fatal(err)
-		}
-		if err := json.Compact(&want, []byte(repoDoc)); err != nil {
-			t.Fatal(err)
-		}
-		// The encoder writes <, > and & as escapes; the document is the same.
-		if strings.NewReplacer(`\u003c`, "<", `\u003e`, ">", `\u0026`, "&").Replace(got.String()) != want.String() {
-			t.Fatalf("repository = %s, want the registry's document", got.String())
-		}
-		if doc.Revision.SHA == "" || len(doc.Revision.Files) != 1 || doc.Revision.Files[0].Pending == nil {
-			t.Fatalf("revision = %+v", doc.Revision)
 		}
 	})
 }

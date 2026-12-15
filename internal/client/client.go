@@ -475,6 +475,8 @@ type Revision struct {
 	RepoType RepoType `json:"repo_type,omitempty"` // Dataset, or empty for a model
 	SHA      string   `json:"sha"`
 	Files    []File   `json:"files"`
+	// Raw is the document as the registry sent it.
+	Raw json.RawMessage `json:"-"`
 }
 
 // Key is the key (RepoKey) of the revision's repository.
@@ -484,7 +486,8 @@ func (r Revision) Key() string { return RepoKey(r.RepoType, r.Repo) }
 // repo.
 func (c *Client) Revision(ctx context.Context, repo, rev string) (Revision, error) {
 	var out Revision
-	_, err := c.document(ctx, http.MethodGet, repoPath(repo)+"/revisions/"+url.PathEscape(rev), nil, &out)
+	raw, err := c.document(ctx, http.MethodGet, repoPath(repo)+"/revisions/"+url.PathEscape(rev), nil, &out)
+	out.Raw = raw
 	return out, err
 }
 
@@ -509,6 +512,12 @@ const VerifyOK = "ok"
 // and, for an EventError, what went wrong.
 type progressLine interface {
 	outcome() (kind, failure string)
+}
+
+// rawKeeper is a progress line that keeps its last line as it arrived
+// (MirrorEvent.Raw).
+type rawKeeper interface {
+	keepRaw(json.RawMessage)
 }
 
 // cutShort is what a caller is told when a progress stream stops before
@@ -538,6 +547,9 @@ func stream[E progressLine](ctx context.Context, c *Client, req request, cut cut
 		case EventError:
 			return none, errors.New(failure)
 		case EventDone:
+			if k, ok := any(&e).(rawKeeper); ok {
+				k.keepRaw(bytes.Clone(sc.Bytes()))
+			}
 			return e, nil
 		}
 		if progress != nil {
@@ -575,7 +587,12 @@ type MirrorEvent struct {
 	// Refs is every ref's result, on the EventDone line of a mirror of
 	// every ref.
 	Refs []RefResult `json:"refs"`
+	// Raw is the EventDone line as the registry sent it; nil on the other
+	// lines.
+	Raw json.RawMessage `json:"-"`
 }
+
+func (e *MirrorEvent) keepRaw(raw json.RawMessage) { e.Raw = raw }
 
 // EventRef is the line of a mirror of every ref that reports one ref.
 const EventRef = "ref"
@@ -850,6 +867,8 @@ type PushResult struct {
 	Repo     string   `json:"repo"`
 	RepoType RepoType `json:"repo_type,omitempty"` // Dataset, or empty for a model
 	SHA      string   `json:"sha"`
+	// Raw is the revision document as the registry sent it.
+	Raw json.RawMessage `json:"-"`
 }
 
 // Push uploads the files under dir and records them as a new revision of
@@ -901,7 +920,7 @@ func (c *Client) Push(ctx context.Context, dir, repo string, opt PushOptions) (P
 		return PushResult{}, fmt.Errorf("no files found under %s", dir)
 	}
 	var out PushResult
-	_, err = c.document(ctx, http.MethodPost, repoPath(repo)+"/commits", map[string]any{
+	out.Raw, err = c.document(ctx, http.MethodPost, repoPath(repo)+"/commits", map[string]any{
 		"branch": opt.Branch, "tags": opt.Tags, "message": opt.Message, "merge": opt.Merge, "files": files,
 	}, &out)
 	return out, err

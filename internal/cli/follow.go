@@ -35,7 +35,7 @@ func (c *command) mirrorAllRefs(key, upstreamToken string, follow bool) error {
 		return err
 	}
 	if c.jsonOut {
-		if err := c.printJSON(done); err != nil {
+		if err := c.printJSON(done.Raw); err != nil {
 			return err
 		}
 	} else {

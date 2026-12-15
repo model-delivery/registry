@@ -626,14 +626,10 @@ func TestStreamingTurnedOff(t *testing.T) {
 	local := regtest.Start(t, cfg)
 	hub.release(bigSize - 100)
 
-	// A client with a short timeout, as download libraries have, gets no
-	// answer at all while the upstream holds the last bytes back.
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, local.URL+bigPath, nil)
-	if resp, err := http.DefaultClient.Do(req); err == nil {
-		_ = resp.Body.Close()
-		t.Fatalf("answered with %d before the file was fetched", resp.StatusCode)
+	// A client that gives up, as download libraries do at their timeout,
+	// gets no answer at all while the upstream holds the last bytes back.
+	if status := giveUpOnce(t, local.URL+bigPath, func() bool { return hub.fetches.Load() > 0 }); status != 0 {
+		t.Fatalf("answered with %d before the file was fetched", status)
 	}
 	if hub.fetches.Load() != 1 {
 		t.Fatalf("the upstream was asked %d times", hub.fetches.Load())

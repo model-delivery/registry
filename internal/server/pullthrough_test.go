@@ -86,19 +86,63 @@ func TestPullThroughStartsFromAnyEntryPoint(t *testing.T) {
 	}
 }
 
+// giveUpOnce sends a GET for url and abandons it once reached reports true,
+// which says the request has got as far as the test needs: the upstream has
+// been asked, say. It then leaves the request a moment in which a wrong
+// answer could arrive. It returns 0 if the request was abandoned unanswered,
+// and the status if it was answered.
+//
+// A client with a fixed timeout would do the same on a quick machine. On a
+// slow one the timeout can pass before the request has reached the
+// registry, and the test then fails for a fetch that never began.
+func giveUpOnce(t *testing.T, url string, reached func() bool) int {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	answered := make(chan int, 1)
+	go func() {
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			answered <- 0
+			return
+		}
+		_ = resp.Body.Close()
+		answered <- resp.StatusCode
+	}()
+	deadline := time.Now().Add(30 * time.Second)
+	for !reached() {
+		select {
+		case status := <-answered:
+			if status == 0 {
+				t.Fatalf("GET %s failed before it got as far as the test needs", url)
+			}
+			return status
+		case <-time.After(5 * time.Millisecond):
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("GET %s never got as far as the test needs", url)
+		}
+	}
+	select {
+	case status := <-answered:
+		return status
+	case <-time.After(100 * time.Millisecond):
+	}
+	cancel()
+	return <-answered
+}
+
 func TestPullThroughSurvivesTheClientLeaving(t *testing.T) {
 	t.Parallel()
 	hub := newCountingHub(t, server.Config{AnonymousRead: true})
 	hub.hold = make(chan struct{})
 	local := regtest.Start(t, server.Config{AnonymousRead: true, Upstream: hub.url, PullThrough: true})
 
-	// A client with a short timeout, as download libraries have.
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, local.URL+"/acme/tiny/resolve/main/config.json", nil)
-	if resp, err := http.DefaultClient.Do(req); err == nil {
-		_ = resp.Body.Close()
-		t.Fatalf("request finished with %d before the upstream released any file", resp.StatusCode)
+	// A client that gives up while the upstream is still holding the file,
+	// as a download library does at its timeout.
+	if status := giveUpOnce(t, local.URL+"/acme/tiny/resolve/main/config.json", func() bool { return hub.files.Load() > 0 }); status != 0 {
+		t.Fatalf("request finished with %d before the upstream released any file", status)
 	}
 
 	// The client is gone. The fetch must still complete.

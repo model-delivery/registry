@@ -527,13 +527,24 @@ func TestMirrorTouchesTheBlobsItReuses(t *testing.T) {
 		return false
 	}
 	reg := openRegistry(t)
+	// The test moves the registry's clock itself. Waiting for the blob to
+	// grow old would also put a limit on how long the mirror may take.
+	var clockMu sync.Mutex
+	clock := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	reg.SetClock(func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return clock
+	})
 	seeded, err := reg.PutBlob(ctx, strings.NewReader(kept), blob.Expect{Size: -1})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Let the blob grow older than the age garbage collection spares.
-	const spared = time.Second
-	time.Sleep(spared + 200*time.Millisecond)
+	// The blob grows older than the age garbage collection spares.
+	const spared = time.Hour
+	clockMu.Lock()
+	clock = clock.Add(2 * spared)
+	clockMu.Unlock()
 
 	plan, err := Prepare(ctx, &Upstream{Endpoint: h.URL}, "acme/tiny", "main")
 	if err != nil {

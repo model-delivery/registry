@@ -372,6 +372,12 @@ func anyRows(ctx context.Context, tx *sql.Tx, query string) (bool, error) {
 	return found, rows.Err()
 }
 
+// SetClock makes the registry read the time from now instead of the
+// system's clock. It is for tests, which call it before the registry is
+// used: a test of what happens as a stored file grows old moves the clock
+// instead of waiting. now must be safe to call from several goroutines.
+func (r *Registry) SetClock(now func() time.Time) { r.now = now }
+
 // clock reads the time once, as the value and as the text stored for it,
 // so what a call returns and what it wrote are the same instant.
 func (r *Registry) clock() (time.Time, string) {

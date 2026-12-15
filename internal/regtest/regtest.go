@@ -138,8 +138,10 @@ var listenAddr = regexp.MustCompile(`addr=(127\.0\.0\.1:\d+)`)
 
 const (
 	// startTimeout is how long RunServe waits for the server to say where
-	// it listens, or to exit.
-	startTimeout = 10 * time.Second
+	// it listens, or to exit. It is long because nothing waits it out
+	// unless the server is stuck: on one busy CPU, with every test's
+	// server starting at once, ten seconds was not always enough.
+	startTimeout = 2 * time.Minute
 	// startPoll is how often it looks at the log meanwhile.
 	startPoll = 20 * time.Millisecond
 )

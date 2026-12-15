@@ -86,6 +86,34 @@ func TestServePullThroughStreamSetting(t *testing.T) {
 	}
 }
 
+// The line that says where the registry listens is the last one written at
+// start. A test, or a script, that waits for it and then reads the log has
+// by then been told everything that is on.
+func TestServeSaysItIsListeningLast(t *testing.T) {
+	t.Parallel()
+	env := map[string]string{"REGISTRY_ADMIN_TOKEN": "md_admin_token_for_the_order_test"}
+	logs, addr, stop := regtest.RunServe(t, Run, t.TempDir(), env,
+		"--upstream", "https://one.example.com,https://two.example.com",
+		"--pull-through", "--sync-interval", "1h", "--backup-interval", "1h")
+	if addr == "" {
+		t.Fatalf("serve did not start:\n%s", logs.String())
+	}
+	stop() // nothing more is written at start once it has stopped
+	got := logs.String()
+	listening := strings.Index(got, "registry listening")
+	for _, line := range []string{
+		"admin token set", "no allow list", "position=2",
+		"scheduled syncs of followed repositories are on", "scheduled metadata backups are on",
+	} {
+		at := strings.Index(got, line)
+		if at < 0 {
+			t.Errorf("the log lacks %q:\n%s", line, got)
+		} else if at > listening {
+			t.Errorf("%q was logged after the registry said it was listening:\n%s", line, got)
+		}
+	}
+}
+
 func TestEnvBool(t *testing.T) {
 	t.Parallel()
 	const key = "REGISTRY_REQUIRE_AUTH"

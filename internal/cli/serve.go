@@ -188,9 +188,6 @@ func cmdServe(e *env, args []string) error {
 			log.Info("upstream", "position", i+1, "url", shown[i], "token", u.Token != "")
 		}
 	}
-	log.Info("registry listening", "addr", ln.Addr().String(), "data", *data, "upstream", strings.Join(shown, ","),
-		"anonymous_read", !*requireAuth, "pull_through", *pullThrough, "pull_through_stream", *pullThrough && *pullStream, "version", Version)
-
 	if *syncEvery > 0 {
 		log.Info("scheduled syncs of followed repositories are on", "every", syncEvery.String())
 	}
@@ -203,6 +200,10 @@ func cmdServe(e *env, args []string) error {
 			runBackups(ctx, reg, ticker.C, *backupKeep, log)
 		}
 	}
+	// The last line of the start: whatever reads the log for the address
+	// has by then been told everything else that is on.
+	log.Info("registry listening", "addr", ln.Addr().String(), "data", *data, "upstream", strings.Join(shown, ","),
+		"anonymous_read", !*requireAuth, "pull_through", *pullThrough, "pull_through_stream", *pullThrough && *pullStream, "version", Version)
 	// The registry is closed (deferred, above) only after this returns.
 	return serve(e.ctx, srv, ln, handler, backups, stopLimits{grace: shutdownGrace, final: handlerFinalWait}, log)
 }

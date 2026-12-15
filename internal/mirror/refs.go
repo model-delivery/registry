@@ -160,8 +160,12 @@ func ListRefsFrom(ctx context.Context, set *Upstreams, key string, slot Slot) (R
 	if err := registry.ValidateRepoKey(key); err != nil {
 		return RefListing{}, err
 	}
+	rt, err := set.route(ctx, nil, key)
+	if err != nil {
+		return RefListing{}, err
+	}
 	var listed []UpstreamRef
-	from, err := set.try(ctx, set.members, key, nil, func(m member) error {
+	from, err := set.try(ctx, rt.names, key, nil, func(m member) error {
 		return blame(hold(ctx, slot, func() (err error) {
 			listed, err = m.up.refs(ctx, key)
 			return err
@@ -212,7 +216,11 @@ func MirrorRefsFrom(ctx context.Context, set *Upstreams, reg *registry.Registry,
 		return RefsResult{}, fmt.Errorf("%w: mirror one branch or every branch and tag", registry.ErrInvalid)
 	}
 	held := map[string]registry.Ref{}
-	m := refMirror{set: set, from: listing.From, reg: reg, key: key, opt: opt, progress: opt.Progress}
+	rt, err := set.route(ctx, reg, key)
+	if err != nil {
+		return RefsResult{}, err
+	}
+	m := refMirror{set: set, rt: rt, from: listing.From, reg: reg, key: key, opt: opt, progress: opt.Progress}
 	switch repo, err := reg.GetRepo(ctx, key); {
 	case errors.Is(err, registry.ErrRepoNotFound):
 	case err != nil:
@@ -285,6 +293,8 @@ func MirrorRefsFrom(ctx context.Context, set *Upstreams, reg *registry.Registry,
 // refMirror is one run of MirrorRefs.
 type refMirror struct {
 	set *Upstreams
+	// rt is the route of the repository.
+	rt route
 	// from is the place in the list of the upstream that listed the refs.
 	from int
 	reg  *registry.Registry
@@ -399,7 +409,7 @@ func (m *refMirror) one(ctx context.Context, u UpstreamRef, h registry.Ref) RefR
 	}
 	var plan *Plan
 	if err := hold(ctx, m.opt.ListingSlot, func() (err error) {
-		plan, err = m.set.prepare(ctx, m.set.startingAt(m.from), m.key, u.SHA)
+		plan, err = m.set.prepare(ctx, startAt(m.rt.names, m.from), m.key, u.SHA)
 		return err
 	}); err != nil {
 		return m.failed(res, err)

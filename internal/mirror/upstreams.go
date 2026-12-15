@@ -530,23 +530,6 @@ func (s *Upstreams) try(ctx context.Context, order []member, what string, stop s
 	return member{}, noUpstream(what, attempts)
 }
 
-// startingAt is the upstreams in order, beginning with the one at pos (from
-// 1) and going on with the others in their order; the plain order when pos
-// names none.
-func (s *Upstreams) startingAt(pos int) []member {
-	if pos < 1 || pos > len(s.members) || pos == 1 {
-		return s.members
-	}
-	out := make([]member, 0, len(s.members))
-	out = append(out, s.members[pos-1])
-	for _, m := range s.members {
-		if m.pos != pos {
-			out = append(out, m)
-		}
-	}
-	return out
-}
-
 func (s *Upstreams) attempted(pos int) {
 	if s.observe != nil {
 		s.observe.Attempted(pos)

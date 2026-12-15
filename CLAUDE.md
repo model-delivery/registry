@@ -36,7 +36,9 @@ Read `docs/architecture.md` before changing anything structural, and
   branch, as the upstream has them now: what `--all-refs` and a sync run),
   `upstream.go` (one hub's API, resumed downloads), `upstreams.go` (the
   ordered list of upstreams: trying them in turn, the most useful error,
-  the breakers), `guard.go` (where an upstream may send the registry).
+  the breakers), `route.go` (which upstreams may be asked about one
+  repository: every operation takes its candidates from there), `guard.go`
+  (where an upstream may send the registry).
 - `internal/server` — HTTP. `server.go` has the route table, the access
   gate and the error writers. Then one file per surface: `hf.go` (Hugging
   Face download routes), `hfupload.go` (Hugging Face upload routes),

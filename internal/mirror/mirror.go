@@ -216,7 +216,14 @@ func Prepare(ctx context.Context, up *Upstream, repo, revision string) (*Plan, e
 // revision (upstreams.go has the rules, including the one for names). The
 // listing is taken whole from that upstream.
 func PrepareFrom(ctx context.Context, set *Upstreams, repo, revision string) (*Plan, error) {
-	return set.prepare(ctx, set.members, repo, revision)
+	if err := registry.ValidateRepoKey(repo); err != nil {
+		return nil, err
+	}
+	rt, err := set.route(ctx, nil, repo)
+	if err != nil {
+		return nil, err
+	}
+	return set.prepare(ctx, rt.names, repo, revision)
 }
 
 // prepare is PrepareFrom, asking the upstreams in the given order.
@@ -411,6 +418,11 @@ func (p *Plan) ExecuteWith(ctx context.Context, reg *registry.Registry, opt Opti
 			return Result{}, &TagMovedError{Repo: repo, Tag: tag[0], Local: held.SHA, Upstream: sha}
 		}
 	}
+	rt, err := p.set.route(ctx, reg, repo)
+	if err != nil {
+		return Result{}, err
+	}
+	order := startAt(rt.files, p.from.pos)
 	name, typ := eventRepo(repo)
 	progress(Event{Event: EventStart, Repo: name, RepoType: typ, SHA: sha, Files: len(p.Entries), Bytes: p.Bytes()})
 
@@ -435,7 +447,7 @@ func (p *Plan) ExecuteWith(ctx context.Context, reg *registry.Registry, opt Opti
 				var f registry.File
 				var fetched bool
 				err := hold(ctx, opt.FileSlot, func() (err error) {
-					f, fetched, err = p.set.ensureBlob(ctx, p.set.startingAt(p.from.pos), reg, repo, sha, e, nil)
+					f, fetched, err = p.set.ensureBlob(ctx, order, reg, repo, sha, e, nil)
 					return err
 				})
 				mu.Lock()
@@ -496,7 +508,7 @@ feed:
 	// completes it and moves the branch, in one transaction. Only when it
 	// holds no such revision is this a new one to record whole; any other
 	// failure is the mirror's failure.
-	_, err := reg.CompleteRevision(ctx, registry.CompleteInput{
+	_, err = reg.CompleteRevision(ctx, registry.CompleteInput{
 		Repo: repo, SHA: sha, Branch: in.Branch, Tags: in.Tags, Upstream: in.Upstream, Files: files,
 	})
 	if errors.Is(err, registry.ErrRevisionNotFound) {
@@ -564,7 +576,11 @@ func FetchFileFrom(ctx context.Context, set *Upstreams, reg *registry.Registry, 
 	if f.LFS {
 		e.LFSSHA256 = f.SHA256
 	}
-	got, downloaded, err := set.ensureBlob(ctx, set.startingAt(set.Position(c.Upstream)), reg, c.Key(), c.SHA, e, tail)
+	rt, err := set.route(ctx, reg, c.Key())
+	if err != nil {
+		return false, err
+	}
+	got, downloaded, err := set.ensureBlob(ctx, startAt(rt.files, set.Position(c.Upstream)), reg, c.Key(), c.SHA, e, tail)
 	if err != nil {
 		return false, err
 	}

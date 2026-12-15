@@ -5,6 +5,7 @@ package mirror
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -113,6 +114,19 @@ func (r RefsResult) Failed() []RefResult {
 type RefsDone struct {
 	Event
 	Refs []RefResult `json:"refs"`
+}
+
+// MarshalJSON writes the done line of a mirror of refs. Its totals are
+// always sent, as on any done line. It has no revision, ref or file count
+// of its own: those are in each ref's result.
+func (d RefsDone) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		eventLine
+		Bytes           int64       `json:"bytes"`
+		DownloadedBytes int64       `json:"downloaded_bytes"`
+		ReusedBytes     int64       `json:"reused_bytes"`
+		Refs            []RefResult `json:"refs"`
+	}{eventLine(d.Event), d.Bytes, d.DownloadedBytes, d.ReusedBytes, d.Refs})
 }
 
 // DoneEvent is the last progress line of the mirror that did r.

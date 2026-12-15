@@ -74,6 +74,11 @@ func TestTypedNamesKeepTheirWireValues(t *testing.T) {
 			`{"name":"main","kind":"branch","sha":"abc","updated_at":"2026-11-18T12:00:00Z"}`},
 		{"tag", Ref{Name: "v1", Kind: KindTag, SHA: "abc", UpdatedAt: at},
 			`{"name":"v1","kind":"tag","sha":"abc","updated_at":"2026-11-18T12:00:00Z"}`},
+		// pending is sent for a stored file too, as false.
+		{"stored file", File{Path: "a", Size: 1, SHA256: "bb", GitOID: "cc", LFS: true},
+			`{"path":"a","size":1,"sha256":"bb","git_oid":"cc","lfs":true,"pending":false}`},
+		{"pending file", File{Path: "a", Size: 1, GitOID: "cc", Pending: true},
+			`{"path":"a","size":1,"sha256":"","git_oid":"cc","lfs":false,"pending":true}`},
 	}
 	for _, tc := range tests {
 		got, err := json.Marshal(tc.v)

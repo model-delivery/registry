@@ -120,7 +120,8 @@ Two things about `files` are easy to trip over:
   pull-through has listed from the upstream but whose content the registry
   has not fetched yet. Its `size` is known, and so is its `sha256` if the
   upstream tracks it with LFS; otherwise `sha256` is empty until the file
-  is fetched. The field is absent for a stored file. A pending file is
+  is fetched. The field is `false` for a stored file (up to v0.6.1 it was
+  absent then). A pending file is
   fetched the first time it is downloaded, or all at once by
   `modelctl mirror`.
 
@@ -255,7 +256,11 @@ denies access, cannot be reached or answers with an error. Otherwise it is
 
 (Eight more `file` lines are omitted here. `reused` means the registry
 already held those bytes and did not download them.) For a dataset the
-`start` and `done` lines also carry `"repo_type": "dataset"`.
+`start` and `done` lines also carry `"repo_type": "dataset"`. The `done`
+line always has `ref`, `files`, `bytes`, `downloaded_bytes` and
+`reused_bytes`, even when one is `0` or, for `ref`, empty because the
+revision was asked for by its id; up to v0.6.1 a zero or empty one was
+left out.
 
 A failure after the stream has started arrives as a final
 `{"event":"error","error":"..."}` line, and no revision is recorded. Always
@@ -285,7 +290,8 @@ The upstream's list of refs is asked for before the answer starts, so a
 repository it does not have is a `404` and a refusal a `502`, as above.
 The stream then has the `start` and `file` lines of each revision fetched,
 one `ref` line per ref, and a last `done` line that repeats every ref's
-result in `refs`:
+result in `refs`, with `bytes`, `downloaded_bytes` and `reused_bytes`
+always present (up to v0.6.1 a zero one was left out):
 
 ```json
 {"event":"ref","ref":"main","kind":"branch","outcome":"mirrored","sha":"f171d7ba..."}

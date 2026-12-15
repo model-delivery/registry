@@ -6,6 +6,7 @@ package mirror
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -66,6 +67,28 @@ type Event struct {
 	Outcome  RefOutcome       `json:"outcome,omitempty"`
 	Previous string           `json:"previous,omitempty"`
 	Detail   string           `json:"detail,omitempty"`
+}
+
+// eventLine is Event without its MarshalJSON method: every field is left
+// out when it is empty.
+type eventLine Event
+
+// MarshalJSON writes e as its line of progress. A field that is empty is
+// left out, except on a done line. There the totals are always sent, as
+// zero is an answer (nothing downloaded, nothing reused), and so is the
+// ref, which is empty when the revision was asked for by its id.
+func (e Event) MarshalJSON() ([]byte, error) {
+	if e.Event != EventDone {
+		return json.Marshal(eventLine(e))
+	}
+	return json.Marshal(struct {
+		eventLine
+		Ref             string `json:"ref"`
+		Files           int    `json:"files"`
+		Bytes           int64  `json:"bytes"`
+		DownloadedBytes int64  `json:"downloaded_bytes"`
+		ReusedBytes     int64  `json:"reused_bytes"`
+	}{eventLine(e), e.Ref, e.Files, e.Bytes, e.DownloadedBytes, e.ReusedBytes})
 }
 
 // Result is what a finished mirror did.

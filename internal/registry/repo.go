@@ -233,8 +233,9 @@ type File struct {
 	LFS    bool   `json:"lfs"`
 	// Pending means the revision lists this file but its content has not
 	// been fetched yet (see pending.go). SHA256 is then known only for LFS
-	// files.
-	Pending bool `json:"pending,omitempty"`
+	// files. It is sent for every file, false for a stored one; up to
+	// v0.6.1 it was left out then.
+	Pending bool `json:"pending"`
 }
 
 // ETag is the identifier Hugging Face clients cache the file under.

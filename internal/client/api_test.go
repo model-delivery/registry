@@ -337,3 +337,31 @@ func TestPushDeclaresTheLengthOfEachFile(t *testing.T) {
 		t.Fatalf("the upload declared a length of %d, want 4096", got)
 	}
 }
+
+// A registry newer than v0.6.1 sends zero totals, an empty ref and
+// "pending": false where v0.6.1 left them out. Both forms decode alike.
+func TestZeroValuesDecodeWithOrWithoutTheirKey(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	sha := strings.Repeat("a", 40)
+	for name, line := range map[string]string{
+		"left out": `{"event":"done","repo":"acme/tiny","sha":"` + sha + `","files":1,"bytes":4,"reused_bytes":4}`,
+		"sent":     `{"event":"done","repo":"acme/tiny","sha":"` + sha + `","ref":"","files":1,"bytes":4,"downloaded_bytes":0,"reused_bytes":4}`,
+	} {
+		cl, _ := answering(t, http.StatusOK, line+"\n")
+		done, err := cl.Mirror(ctx, "acme/tiny", sha, "", nil)
+		if err != nil || done.Ref != "" || done.DownloadedBytes != 0 || done.ReusedBytes != 4 || done.Files != 1 {
+			t.Errorf("mirror done line, zeros %s: %+v, %v", name, done, err)
+		}
+	}
+	for name, doc := range map[string]string{
+		"left out": `{"repo":"acme/tiny","sha":"` + sha + `","files":[{"path":"a","size":1,"sha256":"bb","git_oid":"cc","lfs":true}]}`,
+		"sent":     `{"repo":"acme/tiny","sha":"` + sha + `","files":[{"path":"a","size":1,"sha256":"bb","git_oid":"cc","lfs":true,"pending":false}]}`,
+	} {
+		cl, _ := answering(t, http.StatusOK, doc)
+		rev, err := cl.Revision(ctx, "acme/tiny", "main")
+		if err != nil || len(rev.Files) != 1 || rev.Files[0].Pending || rev.Files[0].SHA256 != "bb" {
+			t.Errorf("revision, pending %s: %+v, %v", name, rev, err)
+		}
+	}
+}

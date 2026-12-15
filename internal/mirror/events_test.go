@@ -32,12 +32,42 @@ func TestEventsKeepTheirWireValues(t *testing.T) {
 			`{"event":"file","path":"b.bin","status":"reused","size":5}`},
 		{Result{Repo: "acme/tiny", SHA: hubSHA, Ref: "main", Files: 2, Bytes: 9, DownloadedBytes: 4, ReusedBytes: 5}.doneEvent(),
 			`{"event":"done","repo":"acme/tiny","sha":"` + hubSHA + `","ref":"main","files":2,"bytes":9,"downloaded_bytes":4,"reused_bytes":5}`},
+		// A done line sends its totals and its ref even when they are zero
+		// or empty: nothing downloaded, a revision asked for by its id.
+		{Result{Repo: "acme/tiny", SHA: hubSHA, Files: 2, Bytes: 9, ReusedBytes: 9}.doneEvent(),
+			`{"event":"done","repo":"acme/tiny","sha":"` + hubSHA + `","ref":"","files":2,"bytes":9,"downloaded_bytes":0,"reused_bytes":9}`},
+		{Result{Repo: "datasets/acme/table", SHA: hubSHA, Ref: "main", Files: 1, Bytes: 4, DownloadedBytes: 4}.doneEvent(),
+			`{"event":"done","repo":"acme/table","repo_type":"dataset","sha":"` + hubSHA + `","ref":"main","files":1,"bytes":4,"downloaded_bytes":4,"reused_bytes":0}`},
 		{Event{Event: EventError, Error: "it failed"}, `{"event":"error","error":"it failed"}`},
 	}
 	for _, tc := range tests {
 		got, err := json.Marshal(tc.e)
 		if err != nil || string(got) != tc.want {
 			t.Errorf("%s event encodes as %s (%v), want %s", tc.e.Event, got, err, tc.want)
+		}
+	}
+}
+
+// The done line of a mirror of refs carries every ref's result and the
+// totals, zero or not, and nothing that belongs to one revision.
+func TestRefsDoneKeepsItsWireValue(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		r    RefsResult
+		want string
+	}{
+		{RefsResult{Repo: "acme/tiny", Refs: []RefResult{{Name: "main", Kind: "branch", Outcome: RefUnchanged, SHA: hubSHA}}},
+			`{"event":"done","repo":"acme/tiny","bytes":0,"downloaded_bytes":0,"reused_bytes":0,` +
+				`"refs":[{"name":"main","kind":"branch","outcome":"unchanged","sha":"` + hubSHA + `"}]}`},
+		{RefsResult{Repo: "datasets/acme/table", DownloadedBytes: 4, ReusedBytes: 5,
+			Refs: []RefResult{{Name: "v1", Kind: "tag", Outcome: RefTagMoved, SHA: hubSHA, Previous: "2222222222222222222222222222222222222222", Detail: "moved"}}},
+			`{"event":"done","repo":"acme/table","repo_type":"dataset","bytes":9,"downloaded_bytes":4,"reused_bytes":5,` +
+				`"refs":[{"name":"v1","kind":"tag","outcome":"tag_moved","sha":"` + hubSHA + `","previous":"2222222222222222222222222222222222222222","detail":"moved"}]}`},
+	}
+	for _, tc := range tests {
+		got, err := json.Marshal(tc.r.DoneEvent())
+		if err != nil || string(got) != tc.want {
+			t.Errorf("done line encodes as %s (%v), want %s", got, err, tc.want)
 		}
 	}
 }

@@ -84,6 +84,9 @@ jobs:
       mirror-from-huggingface: true
       # macOS is covered by the merge run checked above.
       unit-test-on: '["ubuntu-latest", "windows-latest"]'
+      # The hunt for tests that only fail sometimes ran on the merge run
+      # checked above. Here it could only hold up a release.
+      repeat-unit-tests: false
 
   image:
     name: Publish the container image

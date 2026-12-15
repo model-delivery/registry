@@ -6,8 +6,8 @@
 #   merge.yaml         on a push to main
 #   release.yaml       on a version tag
 #
-# Everything here also runs locally: `task check`, `task test:e2e`,
-# `task test:s3`, `task docker`.
+# Everything here also runs locally: `task check`, `task test:repeat`,
+# `task test:e2e`, `task test:s3`, `task docker`.
 #
 # Secrets required: none.
 
@@ -24,6 +24,10 @@ on:
         description: The runners the unit tests run on, as a JSON list. A release leaves macOS out (see release.yaml).
         type: string
         default: '["ubuntu-latest", "macos-latest", "windows-latest"]'
+      repeat-unit-tests:
+        description: Also run the unit tests many times over, to find tests that only fail sometimes. A release leaves it out (see release.yaml).
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -91,6 +95,28 @@ jobs:
       - name: Unit tests with the race detector
         if: matrix.os == 'ubuntu-latest'
         run: go test -race ./...
+
+  # A test that fails one time in fifty passes the job above and then stops
+  # someone's unrelated change, or a release. This job looks for such tests
+  # where they are cheap to find: every test runs 20 times, in a shuffled
+  # order, ten of them on one CPU, which is where a test that depends on
+  # two things happening in a lucky order most often gives itself away.
+  # It runs beside the other jobs, so it adds no waiting unless it is the
+  # slowest. `task test:repeat`.
+  repeat:
+    name: Unit tests, repeated
+    if: inputs.repeat-unit-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Unit tests, 20 times in a shuffled order
+        # The shuffle's seed is printed with a failure; `-shuffle=<seed>`
+        # runs that order again.
+        run: go test -count=10 -cpu 1,4 -shuffle=on -timeout 30m ./...
 
   compatibility:
     name: huggingface_hub compatibility

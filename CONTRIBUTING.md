@@ -70,7 +70,7 @@ can find the one that ran from the event you caused:
 |---|---|---|
 | `pull-request.yaml` | A pull request is opened or updated | Runs the checks |
 | `merge.yaml` | A commit lands on `main` | Runs the checks again, plus the test against huggingface.co, then publishes the `edge` container image |
-| `release.yaml` | A version tag (`v1.2.3`) is pushed | Requires that the tagged commit passed `merge.yaml`, runs the checks again except the macOS unit tests, then publishes the container image, the binaries and the GitHub release |
+| `release.yaml` | A version tag (`v1.2.3`) is pushed | Requires that the tagged commit passed `merge.yaml`, runs the checks again except the macOS unit tests and the repeated unit tests, then publishes the container image, the binaries and the GitHub release |
 | `release-cut.yaml` | A maintainer presses **Cut release** | Picks the next version, tags `main`, starts `release.yaml` |
 | `quality.yaml` | Called by the three above | The checks themselves, in one place |
 
@@ -81,6 +81,15 @@ real `huggingface_hub` client against the registry, the storage tests
 against a real S3-compatible server, and a build-and-start of the
 container image. `task check`, `task test:e2e`, `task test:s3` and
 `task docker` run the same things locally.
+
+Pull requests and `main` also run the unit tests 20 times over, in a
+shuffled order and half of them on one CPU, to find a test that only
+fails sometimes before it stops someone's unrelated change. A release
+skips that job. If it fails on your pull request, the log prints the
+shuffle's seed: `go test -shuffle=<seed> -run <TestName> -count=20 ./internal/<package>/`
+runs that order again, and `task test:repeat` runs the whole job. A test
+that waits for something should wait on the thing itself, not sleep
+until it has probably happened.
 
 ## Releasing (maintainers)
 

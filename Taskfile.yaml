@@ -67,6 +67,10 @@ tasks:
     desc: Run unit tests with the race detector (needs a C compiler)
     cmd: go test -race ./...
 
+  test:repeat:
+    desc: Run the unit tests 20 times, in a shuffled order, half of them on one CPU, to find tests that only fail sometimes (several minutes; CI runs it on Linux, and Windows can run out of local ports part-way)
+    cmd: go test -count=10 -cpu 1,4 -shuffle=on -timeout 30m ./...
+
   test:e2e:
     desc: Run the huggingface_hub and datasets compatibility tests (needs Python with huggingface_hub, and datasets for load_dataset; no network)
     cmd: go test -tags=integration -count=1 ./test/e2e/

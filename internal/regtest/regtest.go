@@ -255,3 +255,21 @@ func FileSHA256(t testing.TB, path string) string {
 	}
 	return kit.SHA256Hex(b)
 }
+
+// KeepIdleConnections stops the test servers of this process from closing
+// the idle connections of http.DefaultTransport. Call it from TestMain.
+//
+// An httptest.Server closes them when it is closed, for every user of the
+// default transport, not only its own. In a package whose tests run in
+// parallel, each with a server of its own, one test's server closing can
+// then break another test's request as it is sent ("http:
+// CloseIdleConnections called"), and that test fails for an answer it never
+// got. Wrapped, the default transport no longer offers the method the test
+// server looks for. A connection to a server that has closed is dropped by
+// the transport when the server hangs up, as always.
+func KeepIdleConnections() {
+	http.DefaultTransport = roundTripOnly{http.DefaultTransport}
+}
+
+// roundTripOnly is a transport with nothing but RoundTrip to call.
+type roundTripOnly struct{ http.RoundTripper }

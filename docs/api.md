@@ -213,8 +213,8 @@ curl -X POST -H "Authorization: Bearer $T" -H "Content-Type: application/json" \
 | Field | |
 |---|---|
 | `files` | Required. `path` and `sha256` for each file. Every file must already be uploaded. A path uses `/` between segments, is at most 1024 bytes, and may not contain a backslash, a control character, or an empty, `.` or `..` segment. |
-| `branch` | Branch to move to the new revision. Default `main`. |
-| `tags` | Tags to create at the new revision. A tag that already exists at a different revision is refused with `409`. |
+| `branch` | Branch to move to the new revision. Default `main`. A branch or tag name is at most 200 bytes, is not a 40-character revision id, and may not contain a space, a control character, `..` or `//`, or any of `\ ~ ^ : ? * [`, and does not begin or end with `/`. A ref recorded before a rule was added can still be read and resolved. |
+| `tags` | Tags to create at the new revision, named as branches are. A tag that already exists at a different revision is refused with `409`. |
 | `message` | Free text. |
 | `merge` | `false` (default): `files` is the complete revision. `true`: keep the branch's current files and add or replace these. |
 
@@ -398,7 +398,7 @@ All `admin`.
 | | |
 |---|---|
 | `GET /api/v1/tokens` | List tokens: `name`, `role`, `created_at`. Secrets are never returned. |
-| `POST /api/v1/tokens` | Body `{"name": "ci", "role": "write"}`. Answers `201` with `name`, `role` and `token`: the secret, which is shown this once and not kept. |
+| `POST /api/v1/tokens` | Body `{"name": "ci", "role": "write"}`. The name is 1 to 64 bytes with no control character. Answers `201` with `name`, `role` and `token`: the secret, which is shown this once and not kept. |
 | `DELETE /api/v1/tokens/{name}` | Revoke. Answers `204` with no body. |
 
 ## Backups

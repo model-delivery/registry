@@ -260,6 +260,65 @@ func TestHumanOutputOfTheMovedCommands(t *testing.T) {
 	}
 }
 
+func TestPrintable(t *testing.T) {
+	t.Parallel()
+	tests := []struct{ in, want string }{
+		{"main", "main"},
+		{"", ""},
+		{"模型/权重.bin", "模型/权重.bin"},
+		{"main\x1b]8;;https://example.invalid\x07x", `main\x1b]8;;https://example.invalid\x07x`},
+		{"a\nb\tc\rd\x00e\x7f", `a\x0ab\x09c\x0dd\x00e\x7f`},
+		{"c1 \u009b31m", `c1 \u009b31m`},
+		{"bad \xff byte", `bad \xff byte`},
+		{"a real � stays", "a real � stays"},
+	}
+	for _, tc := range tests {
+		if got := printable(tc.in); got != tc.want {
+			t.Errorf("printable(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+// Names, paths and reasons can come from an upstream or from another user,
+// and may hold control characters a terminal acts on. They are printed
+// escaped. --json is untouched: JSON escapes them already.
+func TestControlCharactersAreEscapedWhenPrinted(t *testing.T) {
+	t.Parallel()
+	const esc = `\u001b[2J`
+	reg := newScripted(t, map[string]answer{
+		"GET /api/v1/repos/acme/tiny": {body: `{"name":"acme/tiny","created_at":"2026-11-17T09:00:00Z",` +
+			`"refs":[{"name":"main` + esc + `","kind":"branch","sha":"409918bc00000000000000000000000000000000","updated_at":"2026-11-18T10:00:00Z"}],"revisions":[]}`},
+		"GET /api/v1/repos/acme/tiny/revisions/main": {body: `{"repo":"acme/tiny","sha":"409918bc00000000000000000000000000000000",` +
+			`"files":[{"path":"notes` + esc + `.txt","size":2,"sha256":"aa","git_oid":"bb","lfs":true}]}`},
+		"GET /api/v1/tokens": {body: `{"tokens":[{"name":"ci` + esc + `","role":"read","created_at":"2026-11-17T09:00:00Z"}]}`},
+		"GET /api/v1/follows": {body: `{"follows":[{"name":"acme/tiny","branch":"dev` + esc + `","last_check":"2026-11-18T10:00:00Z",` +
+			`"last_error":"upstream returned 500: down` + esc + `","failures":1}]}`},
+		"GET /api/v1/repos/acme/gone": {status: http.StatusBadGateway, body: `{"error":"upstream returned 502: bad` + esc + `"}`},
+		"POST /api/v1/mirror": {body: `{"event":"done","repo":"acme/tiny","refs":[` +
+			`{"name":"v1` + esc + `","kind":"tag","outcome":"tag_moved","sha":"409918bc00000000000000000000000000000000","detail":"moved"},` +
+			`{"name":"dev` + esc + `","kind":"branch","outcome":"failed","detail":"the upstream's branch \"dev` + esc + `\" cannot be recorded here"}]}` + "\n"},
+	})
+	for _, args := range [][]string{
+		{"mirror", "acme/tiny", "--all-refs"},
+		{"inspect", "acme/tiny"},
+		{"inspect", "acme/tiny", "--revision", "main"},
+		{"token", "list"},
+		{"follow", "list"},
+		{"inspect", "acme/gone"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			t.Parallel()
+			_, out, errOut := reg.run(t, nil, args...)
+			if strings.Contains(out+errOut, "\x1b") {
+				t.Fatalf("printed a raw escape:\nstdout %q\nstderr %q", out, errOut)
+			}
+			if !strings.Contains(out+errOut, `\x1b[2J`) {
+				t.Fatalf("the name is not shown escaped:\nstdout %q\nstderr %q", out, errOut)
+			}
+		})
+	}
+}
+
 // The registry answers with a warning when it did what was asked and could
 // not then finish tidying up. The command succeeds and passes the warning
 // on, on standard error, where a script reading the output is not confused

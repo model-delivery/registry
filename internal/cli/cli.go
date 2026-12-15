@@ -20,6 +20,8 @@ import (
 	"strings"
 	"text/tabwriter"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/model-delivery/registry/internal/client"
 	"github.com/model-delivery/registry/internal/kit"
@@ -137,10 +139,10 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv fu
 	case errors.Is(err, flag.ErrHelp):
 		return 0
 	case errors.As(err, new(usageError)):
-		fmt.Fprintf(stderr, "modelctl %s: %v\n", args[0], err)
+		fmt.Fprintf(stderr, "modelctl %s: %s\n", args[0], printable(err.Error()))
 		return 2
 	default:
-		fmt.Fprintf(stderr, "modelctl %s: %v\n", args[0], err)
+		fmt.Fprintf(stderr, "modelctl %s: %s\n", args[0], printable(err.Error()))
 		return 1
 	}
 }
@@ -267,7 +269,7 @@ func (c *command) table() *tabwriter.Writer {
 // asked. The command still succeeded.
 func (c *command) warn(warning string) {
 	if warning != "" {
-		fmt.Fprintf(c.e.stderr, "Warning: %s\n", warning)
+		fmt.Fprintf(c.e.stderr, "Warning: %s\n", printable(warning))
 	}
 }
 
@@ -313,6 +315,31 @@ func repoKey(name, typeFlag string) (string, error) {
 
 // shown is how output names a repository: by its name, with "dataset"
 // before the name of a dataset. A model's lines read as they always have.
+// printable is s with its control characters escaped (\x1b for an escape),
+// and any byte that is not UTF-8. Names, paths and reasons can come from an
+// upstream hub or from another user of the registry, and a terminal acts on
+// the control characters in what it is given to print. Names recorded today
+// hold none, but older ones and the text of an error may.
+func printable(s string) string {
+	if utf8.ValidString(s) && !strings.ContainsFunc(s, unicode.IsControl) {
+		return s
+	}
+	var b strings.Builder
+	for i, r := range s {
+		switch {
+		case r == utf8.RuneError && !strings.HasPrefix(s[i:], string(utf8.RuneError)):
+			fmt.Fprintf(&b, `\x%02x`, s[i]) // a byte that is not UTF-8
+		case unicode.IsControl(r) && r < utf8.RuneSelf:
+			fmt.Fprintf(&b, `\x%02x`, r)
+		case unicode.IsControl(r):
+			fmt.Fprintf(&b, `\u%04x`, r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
 func shown(name string, typ client.RepoType) string {
 	if typ == client.Dataset {
 		return "dataset " + name
@@ -382,7 +409,7 @@ func cmdMirror(e *env, args []string) error {
 // happened to it, its size and its path. Nothing is printed with --json.
 func (c *command) progress(status string, size int64, path string) {
 	if !c.jsonOut {
-		fmt.Fprintf(c.e.stderr, "  %-10s %10s  %s\n", status, kit.HumanBytes(size), path)
+		fmt.Fprintf(c.e.stderr, "  %-10s %10s  %s\n", status, kit.HumanBytes(size), printable(path))
 	}
 }
 
@@ -549,7 +576,7 @@ func cmdInspect(e *env, args []string) error {
 	tw := c.table()
 	fmt.Fprintln(tw, "\nREF\tKIND\tREVISION")
 	for _, r := range d.Refs {
-		fmt.Fprintf(tw, "%s\t%s\t%s\n", r.Name, r.Kind, r.SHA)
+		fmt.Fprintf(tw, "%s\t%s\t%s\n", printable(r.Name), r.Kind, r.SHA)
 	}
 	fmt.Fprintln(tw, "\nREVISION\tSOURCE\tFILES\tSIZE\tSTORED")
 	for _, r := range d.Revisions {
@@ -562,7 +589,7 @@ func cmdInspect(e *env, args []string) error {
 			if f.Pending {
 				digest = "(not fetched yet: fetched on first download)"
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\n", f.Path, kit.HumanBytes(f.Size), digest)
+			fmt.Fprintf(tw, "%s\t%s\t%s\n", printable(f.Path), kit.HumanBytes(f.Size), digest)
 		}
 	}
 	return tw.Flush()
@@ -636,7 +663,7 @@ func cmdUpstreams(e *env, args []string) error {
 		}
 		failure := "-"
 		if !u.LastFailure.IsZero() {
-			failure = fmt.Sprintf("%s: %s (%s)", when(u.LastFailure), u.LastFailureReason, u.LastFailureCause)
+			failure = fmt.Sprintf("%s: %s (%s)", when(u.LastFailure), printable(u.LastFailureReason), u.LastFailureCause)
 		}
 		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s\n", u.Position, u.URL, token, strings.ReplaceAll(u.Breaker, "_", "-"), when(u.LastSuccess), failure)
 	}
@@ -682,7 +709,7 @@ func cmdToken(e *env, args []string) error {
 		tw := c.table()
 		fmt.Fprintln(tw, "NAME\tROLE\tCREATED")
 		for _, t := range list.Tokens {
-			fmt.Fprintf(tw, "%s\t%s\t%s\n", t.Name, t.Role, localTime(t.CreatedAt))
+			fmt.Fprintf(tw, "%s\t%s\t%s\n", printable(t.Name), t.Role, localTime(t.CreatedAt))
 		}
 		return tw.Flush()
 	case "revoke":

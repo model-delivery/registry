@@ -62,7 +62,7 @@ func (c *command) printRefs(refs []client.RefResult) {
 		if sha == "" {
 			sha = r.Previous
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", r.Name, r.Kind, r.Outcome, sha)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", printable(r.Name), r.Kind, r.Outcome, sha)
 	}
 	_ = tw.Flush()
 	for _, r := range refs {
@@ -70,7 +70,7 @@ func (c *command) printRefs(refs []client.RefResult) {
 		case client.RefTagMoved, client.RefConflict, client.RefDeletedUpstream, client.RefHeld:
 			c.warn(fmt.Sprintf("%s %s: %s", r.Kind, r.Name, r.Detail))
 		case client.RefFailed:
-			fmt.Fprintf(c.e.stderr, "Failed: %s %s: %s\n", r.Kind, r.Name, r.Detail)
+			fmt.Fprintf(c.e.stderr, "Failed: %s %s: %s\n", r.Kind, printable(r.Name), printable(r.Detail))
 		}
 	}
 }
@@ -125,7 +125,7 @@ func follows(f client.FollowEntry) string {
 	if f.AllRefs {
 		return "every branch and tag"
 	}
-	return "branch " + f.Branch
+	return "branch " + printable(f.Branch)
 }
 
 // when shows a time in a table, or "never" for the zero time.
@@ -160,7 +160,7 @@ func cmdFollow(e *env, args []string) error {
 		tw := c.table()
 		fmt.Fprintln(tw, "REPOSITORY\tFOLLOWS\tLAST CHECK\tLAST SUCCESS\tLAST CHANGE\tLAST ERROR")
 		for _, f := range list.Follows {
-			lastErr := f.LastError
+			lastErr := printable(f.LastError)
 			if lastErr == "" {
 				lastErr = "-"
 			} else if f.Failures > 1 {

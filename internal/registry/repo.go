@@ -137,13 +137,17 @@ func ValidateRepoKey(key string) error {
 	return ValidateRepoName(name)
 }
 
-// ValidateRefName checks a branch or tag name.
+// ValidateRefName checks a branch or tag name that is about to be
+// recorded. Names already recorded are not checked again when they are
+// read, as with paths (ValidatePath).
 func ValidateRefName(name string) error {
 	switch {
 	case name == "" || len(name) > maxRefName:
 		return fmt.Errorf("%w: ref name must be 1-%d characters", ErrInvalid, maxRefName)
 	case IsSHA(name):
 		return fmt.Errorf("%w: ref name cannot look like a revision id", ErrInvalid)
+	case hasControl(name):
+		return fmt.Errorf("%w: ref name %q contains a control character", ErrInvalid, name)
 	case strings.ContainsAny(name, " \t\r\n\\~^:?*[") || strings.Contains(name, "..") ||
 		strings.HasPrefix(name, "/") || strings.HasSuffix(name, "/") || strings.Contains(name, "//"):
 		return fmt.Errorf("%w: ref name %q is not allowed", ErrInvalid, name)
@@ -158,12 +162,8 @@ func ValidatePath(p string) error {
 	if p == "" || len(p) > maxPathLen || strings.ContainsRune(p, '\\') {
 		return fmt.Errorf("%w: bad file path %q", ErrInvalid, p)
 	}
-	// Control characters: NUL, and the ones a terminal acts on (escape,
-	// newline, carriage return, backspace) when a listing prints the path.
-	for i := 0; i < len(p); i++ {
-		if p[i] < 0x20 || p[i] == 0x7f {
-			return fmt.Errorf("%w: file path %q contains a control character", ErrInvalid, p)
-		}
+	if hasControl(p) {
+		return fmt.Errorf("%w: file path %q contains a control character", ErrInvalid, p)
 	}
 	for _, seg := range strings.Split(p, "/") {
 		if seg == "" || seg == "." || seg == ".." {
@@ -171,6 +171,18 @@ func ValidatePath(p string) error {
 		}
 	}
 	return nil
+}
+
+// hasControl reports whether s holds an ASCII control character: NUL, and
+// the ones a terminal acts on (escape, newline, carriage return, backspace)
+// when a listing prints a name or a path.
+func hasControl(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
 }
 
 // Repo is a repository: a model or a dataset.

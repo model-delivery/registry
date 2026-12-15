@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -186,6 +187,106 @@ func TestValidatePath(t *testing.T) {
 		if err := ValidatePath(p); !errors.Is(err, ErrInvalid) {
 			t.Errorf("%s (%q): got %v, want ErrInvalid", name, p, err)
 		}
+	}
+}
+
+func TestValidateRefName(t *testing.T) {
+	t.Parallel()
+	good := []string{"main", "v1.0", "release/2026-12", "feature_x", "分支", strings.Repeat("r", maxRefName)}
+	for _, name := range good {
+		if err := ValidateRefName(name); err != nil {
+			t.Errorf("%q refused: %v", name, err)
+		}
+	}
+	bad := map[string]string{
+		"empty":                 "",
+		"too long":              strings.Repeat("r", maxRefName+1),
+		"a revision id":         strings.Repeat("a", 40),
+		"space":                 "a b",
+		"double dot":            "a..b",
+		"escape sequence":       "main\x1b]8;;https://example.invalid\x07",
+		"NUL":                   "a\x00b",
+		"backspace":             "a\bb",
+		"bell, the lowest":      "\x07",
+		"unit separator, 0x1f":  "a\x1fb",
+		"delete, 0x7f":          "a\x7fb",
+		"newline":               "a\nb",
+		"control char in a dir": "release\x1b/x",
+	}
+	for name, ref := range bad {
+		if err := ValidateRefName(ref); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s (%q): got %v, want ErrInvalid", name, ref, err)
+		}
+	}
+}
+
+func TestTokenNamesRefuseControlCharacters(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := open(t)
+	for _, name := range []string{"ci\x1b[2J", "a\x00b", "a\x7fb", "a\tb"} {
+		if _, err := r.CreateToken(ctx, name, RoleRead); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%q: got %v, want ErrInvalid", name, err)
+		}
+	}
+	if _, err := r.CreateToken(ctx, "ci runner é", RoleRead); err != nil {
+		t.Errorf("an ordinary name: %v", err)
+	}
+}
+
+// The control-character rule for ref and token names applies to what is
+// recorded from then on. A ref or a token recorded before it must still be
+// listed, resolved, used and removed.
+func TestRefsAndTokensWithNamesNowRefusedStayUsable(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := open(t)
+	const odd = "main\x1b[31m" // accepted before the rule
+	if err := ValidateRefName(odd); err == nil {
+		t.Fatal("the name is supposed to be one that is refused today")
+	}
+	first, err := r.Commit(ctx, CommitInput{Repo: "acme/model", Branch: "main", Files: []File{file(t, r, "a.txt", "a")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Record both the way an older version would have.
+	if _, err := r.db.ExecContext(ctx, "INSERT INTO refs (repo_id, name, kind, sha, updated_at) VALUES (?, ?, ?, ?, ?)",
+		first.RepoID, odd, KindBranch, first.SHA, "2026-01-01T00:00:00.000000000Z"); err != nil {
+		t.Fatal(err)
+	}
+	const secret = "md_an-old-token-of-enough-length"
+	if _, err := r.db.ExecContext(ctx, "INSERT INTO tokens (name, hash, role, created_at) VALUES (?, ?, ?, ?)",
+		odd, hashToken(secret), RoleRead, "2026-01-01T00:00:00.000000000Z"); err != nil {
+		t.Fatal(err)
+	}
+
+	if c, err := r.Resolve(ctx, "acme/model", odd); err != nil || c.SHA != first.SHA {
+		t.Fatalf("resolve the old ref: %+v, %v", c, err)
+	}
+	repo, err := r.GetRepo(ctx, "acme/model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs, err := r.Refs(ctx, repo)
+	if err != nil || !slices.ContainsFunc(refs, func(x Ref) bool { return x.Name == odd }) {
+		t.Fatalf("refs = %+v, %v", refs, err)
+	}
+	if tok, ok, err := r.Authenticate(ctx, secret); err != nil || !ok || tok.Name != odd {
+		t.Fatalf("authenticate with the old token: %+v, %v, %v", tok, ok, err)
+	}
+	tokens, err := r.ListTokens(ctx)
+	if err != nil || !slices.ContainsFunc(tokens, func(x Token) bool { return x.Name == odd }) {
+		t.Fatalf("tokens = %+v, %v", tokens, err)
+	}
+	if err := r.RevokeToken(ctx, odd); err != nil {
+		t.Fatalf("revoke the old token: %v", err)
+	}
+	// Recording a ref of that name anew is what the rule refuses.
+	if _, err := r.Commit(ctx, CommitInput{Repo: "acme/model", Branch: odd, Merge: true, Files: []File{file(t, r, "b.txt", "b")}}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("committing to the old ref: got %v, want ErrInvalid", err)
+	}
+	if _, err := r.DeleteRepo(ctx, "acme/model"); err != nil {
+		t.Fatal(err)
 	}
 }
 

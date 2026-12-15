@@ -842,6 +842,11 @@ func (r *Registry) SetToken(ctx context.Context, name string, role Role, secret 
 	if name == "" || len(name) > maxTokenName {
 		return fmt.Errorf("%w: token name must be 1-%d characters", ErrInvalid, maxTokenName)
 	}
+	// Tokens already recorded keep their names; they can still be listed
+	// and revoked.
+	if hasControl(name) {
+		return fmt.Errorf("%w: token name %q contains a control character", ErrInvalid, name)
+	}
 	if !role.valid() {
 		return fmt.Errorf("%w: role must be read, write or admin", ErrInvalid)
 	}

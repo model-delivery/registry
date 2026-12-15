@@ -453,7 +453,15 @@ func (s *Server) newUpstreams() *mirror.Upstreams {
 		panic(fmt.Sprintf("server: the upstreams are not a list the registry can use: %v", err))
 	}
 	s.m.declareUpstreams(set.Len())
-	return set
+	// Each repository the registry holds from an upstream is asked of that
+	// upstream for its names (mirror's route.go), as the registry records it.
+	return set.WithRegistry(s.reg)
+}
+
+// rebound logs that a mirror or a sync bound a repository to another
+// upstream than the one it was recorded from.
+func (s *Server) rebound(b mirror.Rebinding) {
+	s.log.Info("repository now comes from another upstream", "repo", b.Repo, "from", kit.RedactPasswords(b.From), "to", kit.RedactPasswords(b.To))
 }
 
 // isHTTPS reports whether the client reached the server over HTTPS, either

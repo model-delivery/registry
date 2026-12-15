@@ -219,11 +219,12 @@ func PrepareFrom(ctx context.Context, set *Upstreams, repo, revision string) (*P
 	if err := registry.ValidateRepoKey(repo); err != nil {
 		return nil, err
 	}
-	rt, err := set.route(ctx, nil, repo)
+	rt, err := set.route(ctx, set.reg, repo)
 	if err != nil {
 		return nil, err
 	}
-	return set.prepare(ctx, rt.names, repo, revision)
+	plan, err := set.prepare(ctx, rt.names, repo, revision)
+	return plan, set.explain(rt, err)
 }
 
 // prepare is PrepareFrom, asking the upstreams in the given order.
@@ -382,6 +383,9 @@ type Options struct {
 	// Describe, when not nil, is what MirrorRefs reports a failed ref's
 	// error as (RefResult.Detail); nil uses the error's text.
 	Describe func(error) string
+	// Rebound, when not nil, is told when the mirror binds the repository
+	// to another upstream than the one it was recorded from (route.go).
+	Rebound func(Rebinding)
 }
 
 // hold runs work with a slot from slot, or without one when slot is nil.
@@ -420,6 +424,12 @@ func (p *Plan) ExecuteWith(ctx context.Context, reg *registry.Registry, opt Opti
 	}
 	rt, err := p.set.route(ctx, reg, repo)
 	if err != nil {
+		return Result{}, err
+	}
+	if !rt.mayName(p.from.pos) {
+		return Result{}, rt.notTheOwner(p.from)
+	}
+	if err := p.set.bind(ctx, reg, rt, p.from, opt.Rebound); err != nil {
 		return Result{}, err
 	}
 	order := startAt(rt.files, p.from.pos)
@@ -542,6 +552,13 @@ func (p *Plan) lazyInput(branch string) registry.LazyInput {
 // records into a repository that is new or that came from an upstream; for
 // one created in this registry it fails with registry.ErrLocalRepo.
 func (p *Plan) RecordLazy(ctx context.Context, reg *registry.Registry) (registry.Commit, error) {
+	rt, err := p.set.route(ctx, reg, p.Repo)
+	if err != nil {
+		return registry.Commit{}, err
+	}
+	if !rt.mayName(p.from.pos) {
+		return registry.Commit{}, rt.notTheOwner(p.from)
+	}
 	in := p.lazyInput(p.target.branch())
 	in.Tags = p.target.tags()
 	in.OnlyFromUpstream = true

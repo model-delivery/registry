@@ -4,6 +4,7 @@
 follows array
 follows[] object
 follows[].all_refs? boolean
+follows[].binding string
 follows[].branch? string
 follows[].created_at string
 follows[].failures? number
@@ -13,4 +14,6 @@ follows[].last_error_at? string
 follows[].last_success string
 follows[].name string
 follows[].type? string
+follows[].upstream string
+follows[].upstream_position number
 interval_seconds number

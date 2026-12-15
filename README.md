@@ -49,7 +49,8 @@ homelab box or a server.
   revisions stay, tags never move and nothing is deleted.
 - **Several upstreams.** List more than one, in order. When Hugging Face
   is down the registry carries on from the next, which can be another
-  Model Delivery registry.
+  Model Delivery registry. A repository it holds keeps taking its
+  branches and tags from the upstream it came from.
 - **Push and upload your own**, with `modelctl push` or with Hugging Face
   tools: `hf upload`, `upload_folder`, `create_commit`. See
   [the note on large files](#hugging-face-compatibility).
@@ -328,8 +329,9 @@ row, and the exact routes.
 - **`modelctl mirror` copies whole revisions.** To fetch only some files
   of a repository, use pull-through caching.
 - **Several upstreams are tried in order, not combined.** A revision's
-  listing comes whole from one upstream, and the first upstream that has a
-  repository decides what its branches and tags point at. See
+  listing comes whole from one upstream. A repository's branches and tags
+  come from the upstream it was first recorded from, and for one not held
+  yet from the first upstream that has it. See
   [several upstreams](docs/operations.md#several-upstreams).
 - **Repository ids are `namespace/name`**, and are case-sensitive.
 

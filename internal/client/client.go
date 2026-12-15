@@ -267,13 +267,26 @@ type RevisionSummary struct {
 
 // RepoDetail is a repository with its refs and its revisions, newest first.
 type RepoDetail struct {
-	Name      string            `json:"name"`
-	Type      RepoType          `json:"type,omitempty"` // Dataset, or empty for a model
-	Upstream  string            `json:"upstream"`
-	Refs      []Ref             `json:"refs"`
-	Revisions []RevisionSummary `json:"revisions"`
-	Raw       json.RawMessage   `json:"-"`
+	Name     string   `json:"name"`
+	Type     RepoType `json:"type,omitempty"` // Dataset, or empty for a model
+	Upstream string   `json:"upstream"`
+	// UpstreamPosition is the place in the registry's list of the upstream
+	// the repository is bound to: the one its branches, tags and listings
+	// are asked of. Binding is BindingBound then, BindingUnconfigured when
+	// its upstream is no longer configured, and empty for a repository
+	// created here or a registry of v0.6.1 or older.
+	UpstreamPosition int               `json:"upstream_position"`
+	Binding          string            `json:"binding"`
+	Refs             []Ref             `json:"refs"`
+	Revisions        []RevisionSummary `json:"revisions"`
+	Raw              json.RawMessage   `json:"-"`
 }
+
+// The bindings of a repository the registry holds from an upstream.
+const (
+	BindingBound        = "bound"
+	BindingUnconfigured = "unconfigured"
+)
 
 // Repo describes one repository; repo is its key (RepoKey).
 func (c *Client) Repo(ctx context.Context, repo string) (RepoDetail, error) {
@@ -699,6 +712,12 @@ type FollowEntry struct {
 	// NextCheck is when the registry's schedule checks it next; zero when
 	// it has none.
 	NextCheck time.Time `json:"next_check"`
+	// Upstream is the address it is checked against, and UpstreamPosition
+	// and Binding say how (see RepoDetail). A registry of v0.6.1 or older
+	// sends none of them.
+	Upstream         string `json:"upstream"`
+	UpstreamPosition int    `json:"upstream_position"`
+	Binding          string `json:"binding"`
 }
 
 // Key is the followed repository's key (RepoKey).

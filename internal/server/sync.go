@@ -325,11 +325,18 @@ func (y *syncer) check(key string) (mirror.RefsResult, error) {
 	up := y.s.upstreams
 	listed, err := mirror.ListRefsFrom(y.ctx, up, key, y.listings)
 	if err != nil {
+		// The upstream the repository comes from could not be asked, and no
+		// other is: the check fails, and each followed ref is reported held.
+		var owner *mirror.OwnerError
+		if errors.As(err, &owner) {
+			held, heldErr := mirror.HeldRefs(y.ctx, y.s.reg, key, f.Spec(), owner)
+			return mirror.RefsResult{Repo: key, Refs: held}, errors.Join(err, heldErr)
+		}
 		return mirror.RefsResult{}, err
 	}
 	res, err := mirror.MirrorRefsFrom(y.ctx, up, y.s.reg, key, f.Spec(), listed, mirror.Options{
 		Concurrency: syncFileConcurrency, FileSlot: y.files, ListingSlot: y.listings,
-		Describe: y.describe,
+		Describe: y.describe, Rebound: y.s.rebound,
 	})
 	if err != nil {
 		return res, err
@@ -441,10 +448,27 @@ type followEntry struct {
 	// NextCheck is when the schedule next checks it; absent with no
 	// schedule.
 	NextCheck time.Time `json:"next_check,omitzero"`
+	binding
+}
+
+// binding is where a repository's names are asked (mirror.Binding), as the
+// API shows it beside the repository's upstream field.
+type binding struct {
+	// UpstreamPosition is the place in the list of the upstream it is bound
+	// to; absent when it is bound to none.
+	UpstreamPosition int                 `json:"upstream_position,omitempty"`
+	Binding          mirror.BindingState `json:"binding,omitempty"`
+}
+
+// bindingOf is the binding of the repository with key key whose upstream
+// field is recorded.
+func (s *Server) bindingOf(key, recorded string) binding {
+	pos, state := s.upstreams.Binding(key, recorded)
+	return binding{UpstreamPosition: pos, Binding: state}
 }
 
 func (s *Server) followEntry(f registry.Follow) followEntry {
-	e := followEntry{Follow: f}
+	e := followEntry{Follow: f, binding: s.bindingOf(f.Key(), f.Upstream)}
 	if s.syncer.interval > 0 {
 		e.NextCheck = syncDue(f, s.syncer.interval, s.syncer.started)
 	}

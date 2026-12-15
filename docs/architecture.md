@@ -333,7 +333,9 @@ lifetime. Every operation that goes upstream takes the list instead of one
 hub: `mirror.PrepareFrom` (a revision's description and listing),
 `mirror.ListRefsFrom` (a repository's branches and tags),
 `mirror.FetchFileFrom` (a pending file) and `mirror.MirrorRefsFrom` (a mirror
-of refs, which a sync runs). The functions that take one `Upstream` are the
+of refs, which a sync runs). Each of them takes the upstreams it may ask
+about a repository from one place, its route (`internal/mirror/route.go`),
+and from nothing else. The functions that take one `Upstream` are the
 same code with a list of one, and a list of one behaves as the registry did
 with its single upstream: its errors are its own and its breaker never
 opens.
@@ -351,12 +353,38 @@ otherwise the first upstream failure; a refusal of access when that was the
 worst. The server's error writers then answer it as they would that one
 answer: `404` or `502`.
 
-**Names.** For a branch or tag name, the first upstream that has the
-repository is authoritative: an upstream that has the repository and not
-the name (`X-Error-Code: RevisionNotFound`) ends the search. A revision id
-is asked of every upstream in turn. The listing is taken whole from the
-upstream that answered, and the revision records it in `commits.upstream`
-as well as the repository's `upstream` field.
+**Routes.** A route has two lists. *Names* are asked for what decides
+what a name means: the branches and tags, what one points at, and a
+revision's listing, by name or by id. *Files* may send the content of a
+file a recorded listing names. A repository the registry holds from an
+upstream is bound to it: the upstream its `repos.upstream` names, as
+`Upstreams.Position` finds it. Its names list is that upstream alone, so
+no other is asked for its names, before it in the list or after it,
+whether it is up or down; a failure of that upstream is a
+`mirror.OwnerError`, which says so. Its files list is every upstream.
+A repository not held, one created here, and one whose upstream is no
+longer configured have every upstream in order on both lists. The server
+makes its list with `Upstreams.WithRegistry`, so the route is read from
+the registry for every request; `Plan.ExecuteWith`, `Plan.RecordLazy` and
+`MirrorRefsFrom` check again, before they record, that the upstream that
+gave the listing may answer for the repository the listing names (it can
+differ from the one asked for after a rename).
+
+**Binding.** A repository is bound by being recorded: its first revision
+sets `repos.upstream`. One whose upstream is no longer configured is
+bound again by the next mirror or sync an upstream answers
+(`Registry.Rebind`, which changes the field only from the value that was
+read, so that it happens once), and `Options.Rebound` is told, for the
+server's log. Pull-through never changes `repos.upstream`. With one
+upstream configured nothing is bound again this way: the field is written,
+as it always was, when a revision is recorded.
+
+**Names.** For a repository not held, the first upstream that has the
+repository is authoritative for a branch or tag name: an upstream that has
+the repository and not the name (`X-Error-Code: RevisionNotFound`) ends
+the search. A revision id is asked of every upstream in turn. The listing
+is taken whole from the upstream that answered, and the revision records
+it in `commits.upstream` as well as the repository's `upstream` field.
 
 **Files.** A file is fetched from the upstream that gave the listing, then
 from the others in order, and verified against the recorded digest
@@ -371,11 +399,11 @@ server's `Config.Now`) and no goroutine: three failures in a row of the
 kind that says it is down open it; an open one is skipped for 30 seconds;
 then one request tries it (half-open) and its outcome closes or reopens it.
 
-**Followed branches.** `MirrorRefsFrom` knows which upstream listed the
-refs. A branch the registry holds moves only when that upstream is the one
-its current revision came from (`commits.upstream`, or the repository's
-`upstream` for a revision recorded before version 5) or one earlier in the
-list; otherwise the ref's outcome is `held` and nothing changes.
+**Followed branches.** `MirrorRefsFrom` asks each ref's listing of the
+upstream that listed the refs, and of no other. When the repository's own
+upstream cannot be asked, `ListRefsFrom` fails with a `mirror.OwnerError`;
+a sync then fails, and reports each followed ref as `held`
+(`mirror.HeldRefs`).
 
 **Visibility.** The list reports every attempt to a `mirror.Observer`, which
 the server's metrics implement with the upstream's position as the only

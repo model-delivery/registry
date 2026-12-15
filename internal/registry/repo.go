@@ -575,6 +575,38 @@ func (r *Registry) CreateRepo(ctx context.Context, key string) (bool, error) {
 	return n == 1, nil
 }
 
+// Rebind records that the repository with key key comes from the upstream
+// to, in place of from: its upstream field as GetRepo shows it, with any
+// password masked. It changes nothing, and reports false, when the field no
+// longer says from, or is empty (the repository was created here), so that
+// of several callers who saw the same from, one rebinds it. It fails with
+// ErrRepoNotFound for a repository it does not hold.
+func (r *Registry) Rebind(ctx context.Context, key, from, to string) (bool, error) {
+	if err := ValidateRepoKey(key); err != nil {
+		return false, err
+	}
+	typ, name := SplitRepoKey(key)
+	var id int64
+	var held string
+	err := r.db.QueryRowContext(ctx, "SELECT id, upstream FROM repos WHERE type = ? AND name = ?", typ, name).Scan(&id, &held)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return false, fmt.Errorf("%w: %s", ErrRepoNotFound, key)
+	case err != nil:
+		return false, err
+	case held == "" || kit.RedactPasswords(held) != from || to == "":
+		return false, nil
+	}
+	// The field is compared again in the statement that changes it, so that
+	// a change made since it was read is not overwritten.
+	res, err := r.db.ExecContext(ctx, "UPDATE repos SET upstream = ? WHERE id = ? AND upstream = ?", to, id, held)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
 // CreateBranch points a new branch at an existing revision of the
 // repository. from is a branch, tag or revision id.
 func (r *Registry) CreateBranch(ctx context.Context, repoName, branch, from string) error {

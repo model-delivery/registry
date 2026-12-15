@@ -91,13 +91,22 @@ Returns the repository's `name`, `upstream` (if it was mirrored) and
 `updated_at`) and its `revisions`, newest first (`repo`, `sha`, `parent`,
 `message`, `source` of `push` or `mirror`, `upstream`, `files`, `bytes`,
 `created_at`; `parent`, `message` and `upstream` are absent when empty).
-A repository's `upstream` is where its latest revision from a mirror or
-a sync came from, or, for one only pull-through has filled, where the
-first came from (up to v0.6.1, pull-through changed it too); a revision's `upstream` is the upstream its listing was taken from,
-and is absent for a revision that was pushed or that was recorded by
-v0.5.0 or earlier, which kept only the repository's. A password written
-in an upstream's address is masked (`https://svc:xxxxx@hub.internal`),
-here, in `message` and in the web UI.
+A repository's `upstream` is the upstream it comes from: the one it was
+first recorded from, and the only one its branches, tags and listings are
+asked of (see [several upstreams](operations.md#when-upstreams-disagree)).
+Up to v0.6.1 a mirror, a sync or a pull-through answered by another
+upstream changed it. A revision's `upstream` is the upstream its listing
+was taken from, and is absent for a revision that was pushed or that was
+recorded by v0.5.0 or earlier, which kept only the repository's. A
+password written in an upstream's address is masked
+(`https://svc:xxxxx@hub.internal`), here, in `message` and in the web UI.
+
+For a repository with an `upstream`, `binding` says how the registry
+treats it: `bound` when that upstream is configured, with
+`upstream_position` its place in the list; `unconfigured` when it is not,
+so that its names are asked of the upstreams in order until a mirror or
+sync binds it to the one that answers. Both are absent for a repository
+created here.
 
 ### Inspect a revision
 
@@ -274,7 +283,10 @@ The upstream hub itself is fixed by the server's `--upstream` setting.
 With several upstreams configured they are tried in order and the first
 that has the revision provides its listing (see
 [operations.md](operations.md#several-upstreams)); a file that upstream
-cannot send comes from the next that has the revision. When none can
+cannot send comes from the next that has the revision. A repository the
+registry already holds is the exception: its listings are asked of its
+own `upstream` only, and when that one cannot be reached the answer is
+`502`, saying that no other upstream is asked. When none can
 provide it, the error names each upstream by its place and host with what
 it answered, and its status is the most useful of the answers: `404` only
 if every upstream said "not found", `502` otherwise.
@@ -307,7 +319,7 @@ always present (up to v0.6.1 a zero one was left out):
 | `tag_moved` | The upstream's tag names another revision than the registry's. Tags never move here, so the registry's tag stays; `previous` is where it is, `sha` where the upstream's is. |
 | `conflict` | The name is a branch on one side and a tag on the other, or the upstream has both a branch and a tag of that name (the branch is mirrored). The registry's ref is left as it is. |
 | `deleted_upstream` | The registry has the ref and the upstream no longer does. It stays. |
-| `held` | With several upstreams: the registry's branch came from an upstream earlier in the list than the one that answered (the earlier ones could not be reached, or no longer have the repository), and that one points it elsewhere or does not have it. The branch stays until an upstream at least as early as its own answers; `detail` names both. |
+| `held` | With several upstreams: the upstream the repository comes from could not be asked, and no other upstream is asked in its place. The ref stays where it is (`previous`) until that upstream answers; `detail` names it. Up to v0.6.1 it meant that a branch from an earlier upstream was kept when a later one answered. |
 | `failed` | The ref could not be mirrored, and nothing of it was recorded; `detail` says why, by the same rule as an `error` line. The other refs are not affected. |
 
 A `done` line means the run finished; look at each ref's `outcome` for
@@ -342,7 +354,8 @@ An entry of the follow list:
 ```json
 {"name": "acme/tiny", "branch": "main", "created_at": "...",
  "last_check": "...", "last_success": "...", "last_change": "...",
- "last_error": "upstream returned 503", "last_error_at": "...", "failures": 1, "next_check": "..."}
+ "last_error": "upstream returned 503", "last_error_at": "...", "failures": 1, "next_check": "...",
+ "upstream": "https://huggingface.co", "upstream_position": 1, "binding": "bound"}
 ```
 
 `branch` is absent and `all_refs` is `true` for a repository that follows
@@ -352,7 +365,9 @@ when that last went well; `last_change` when a check last added or moved
 a ref. `last_error`, `last_error_at` and `failures` (checks in a row that
 failed) are cleared by a check that succeeds. `next_check` is when the
 schedule will next check it, and is absent with no schedule. A time is
-absent until it has happened.
+absent until it has happened. `upstream`, `upstream_position` and
+`binding` are the repository's, as `GET /api/v1/repos/{namespace}/{name}`
+shows them: the upstream a check asks.
 
 The answer to a sync of one repository:
 
@@ -367,8 +382,9 @@ answer, content that did not match its digest, a followed branch the
 upstream no longer has) or `500` (the registry's own), with the same
 document and the reason in `error`; it is also recorded in the entry's
 `last_error`. A tag that moved upstream, or a ref deleted upstream, is not
-a failure: it is reported in `refs` and left as it is, and so is a branch
-`held` because a later upstream answered.
+a failure: it is reported in `refs` and left as it is. With several
+upstreams, a check whose repository's own upstream could not be asked is
+a failure (`502`), and reports each followed ref as `held`.
 
 ## Upstreams
 

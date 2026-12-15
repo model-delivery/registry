@@ -2,6 +2,7 @@
 # modelctl inspect acme/tiny --json
 # Key paths and their JSON types; "?" marks a key that is not always sent.
 # Adding a key is fine. Removing or renaming one is a breaking change (CONTRIBUTING.md).
+binding? string
 created_at string
 name string
 refs array
@@ -22,3 +23,4 @@ revisions[].sha string
 revisions[].source string
 revisions[].upstream? string
 upstream? string
+upstream_position? number

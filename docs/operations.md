@@ -350,7 +350,8 @@ follows too. A followed repository follows one branch (by default the one
 it has, or `main`) or every branch and tag the upstream has.
 
 **What a check does.** It asks the upstream for the repository's branches
-and tags, one small request. A followed ref that the registry already has
+and tags, one small request. With [several upstreams](#several-upstreams)
+it asks the one the repository came from, and no other. A followed ref that the registry already has
 at the same revision is left alone. One that is new, or a branch that has
 moved, has its revision mirrored in full: every file is verified, the
 files the registry already stores are not fetched again, and only when the
@@ -673,32 +674,47 @@ REGISTRY_UPSTREAM=https://huggingface.co,https://models.example.com
 Every operation that goes upstream (`modelctl mirror`, with or without
 `--all-refs` and with a branch, tag or revision id; pull-through listings
 and file fetches; and the checks of followed repositories) asks them in
-that order, for models and datasets alike. When Hugging Face cannot be
-reached, the registry carries on from the second; when that one is
-another Model Delivery registry, the two back each other up. A single
-address, with no comma, means exactly what it always has, and with one
-upstream nothing in this section changes how the registry behaves.
+that order, for models and datasets alike, with one exception: a
+repository the registry already holds is asked of its own upstream only
+(below). When Hugging Face cannot be reached, the registry carries on from
+the second; when that one is another Model Delivery registry, the two back
+each other up. A single address, with no comma, means exactly what it
+always has, and with one upstream nothing in this section changes how the
+registry behaves.
 
-**A name belongs to whichever upstream answers for it.** The registry
-does not tie a repository to the upstream it came from. The first
-upstream that has a repository decides what its names point at, whoever
-owns that name there, and a later upstream is asked when an earlier one
-cannot be reached. So with a public hub in the list beside a private
-one, the public hub can answer for a private name: listed first, as soon
-as someone creates that name on it (a sync of a followed repository then
-moves its branches to the public hub's revisions); listed second,
-whenever the private hub is down. What you can do today:
+**A repository belongs to the upstream it came from.** Once the registry
+holds a repository from an upstream, by a mirror or by pull-through, its
+branches, tags and file listings are asked of that upstream and of no
+other. Another upstream in the list, before it or after it, cannot change
+what the repository's names point at: not when someone creates the same
+name there, and not while the repository's own upstream is down. Its
+files can still come from any upstream that has the revision, because
+each file is checked against the digest in the listing its own upstream
+gave. This matters when a public hub is listed beside a private one:
+otherwise whoever registers a private name on the public hub could have a
+sync, or a request made while the private hub is down, record their
+revision under that name. Up to v0.6.1 that could happen.
 
-- List the private hub first. The public one then answers for a private
-  name only while the private one is down or does not have it, and a sync
-  answered by it does not move a branch that came from the private hub
-  (see [When upstreams disagree](#when-upstreams-disagree)).
-- Keep private namespaces out of pull-through with
-  `REGISTRY_PULL_THROUGH_ALLOW`, and mirror those repositories explicitly
-  with `modelctl mirror`. `modelctl inspect --json` shows which upstream
-  each revision came from.
+**A name the registry does not hold yet belongs to no upstream.** The
+first upstream in order that has it answers, and the repository then
+comes from that one. So until a private repository is recorded, a public
+hub can still answer for its name: listed first, as soon as someone
+creates the name there; listed second, while the private hub is down.
+What you can do:
+
+- Mirror private repositories explicitly, with `modelctl mirror`, while
+  the private hub is up, and keep their namespaces out of pull-through with
+  `REGISTRY_PULL_THROUGH_ALLOW`.
 - Require a token for downloads too (`REGISTRY_REQUIRE_AUTH`), so that
   only people you know can make the registry fetch on their request.
+- Check where a repository comes from: `modelctl inspect` shows it
+  (`Mirror of:` and `Names from:`), and `modelctl follow list` shows each
+  followed repository's upstream by its place in the list.
+
+**After upgrading from v0.6.1,** check the repositories that matter with
+`modelctl inspect`: up to v0.6.1 a sync or a mirror answered by another
+upstream recorded that upstream as where the repository comes from, and
+the registry now keeps to what is recorded.
 
 ### Tokens
 
@@ -738,7 +754,9 @@ all trusted.
 
 ### How fallback works
 
-For a revision of a repository, step by step:
+For a revision of a repository the registry does not hold yet, step by
+step (one it holds is asked of its own upstream only; see
+[When upstreams disagree](#when-upstreams-disagree)):
 
 1. The upstreams are asked in order. An upstream whose breaker is open
    (below) is skipped.
@@ -787,30 +805,47 @@ one upstream the breaker never opens.
 ### When upstreams disagree
 
 A revision id is the same everywhere. A branch or tag name is not: two
-upstreams can point `main` at different revisions. Order is your stated
-preference, and which of two revisions is newer cannot be told safely, so:
+upstreams can point `main` at different revisions, and which is right
+cannot be told from here. So:
 
-- **The first upstream that has the repository decides its names.** A
-  later upstream is asked for a branch or tag only when the earlier ones
-  do not have the repository, or cannot be reached. An upstream that has
-  the repository but not the name settles it: the answer is "not found",
-  and later upstreams are not asked. (An upstream says which of the two
-  it lacks with the `X-Error-Code` header Hugging Face and this registry
-  send; one that does not say is taken not to have the repository.)
-- **A followed branch moves only on the word of the upstream it came
-  from, or of one earlier in the list.** Each revision records which
-  upstream its listing came from. When a check of a followed repository
-  is answered by a later upstream, because the earlier ones are down, that
-  upstream can add branches and tags the registry does not have, but a
-  branch that came from an earlier upstream stays where it is: the check
-  reports it as `held`, which is not a failure, and the branch moves
-  again once its own upstream (or an earlier one) answers. So a branch
-  does not flip back and forth between two upstreams' heads while the
-  first comes and goes. A branch that came from a later upstream, while
-  the first was down, moves to the first's head as soon as the first
-  answers again. Revisions recorded by an earlier version count as coming
-  from the repository's upstream; one from an upstream that is no longer
-  configured holds nothing back.
+- **For a repository the registry does not hold yet, the first upstream
+  that has the repository decides its names.** A later upstream is asked
+  for a branch or tag only when the earlier ones do not have the
+  repository, or cannot be reached. An upstream that has the repository
+  but not the name settles it: the answer is "not found", and later
+  upstreams are not asked. (An upstream says which of the two it lacks
+  with the `X-Error-Code` header Hugging Face and this registry send; one
+  that does not say is taken not to have the repository.)
+- **For a repository the registry holds, its own upstream decides, and
+  no other.** That is the upstream its `upstream` field names: the one it
+  was first recorded from. A sync asks only that upstream for the
+  repository's branches and tags, `modelctl mirror` asks only that one for
+  a branch, a tag or a revision id, and so does pull-through for one the
+  registry lacks. A revision id is no exception: the registry cannot
+  check a listing against its id, so a listing another hub gives under the
+  same id is that hub's word, not the repository's own upstream's.
+- **When that upstream cannot be reached, nothing about the repository's
+  names changes.** A sync fails, with an error that names the upstream
+  and says no other is asked, and reports each followed ref as `held`: it
+  stays where it is. The follow list shows the failure (`last_error`,
+  `failures`), and the check is retried with the usual back-off. A
+  mirror, and a pull-through request for something the registry lacks,
+  answer `502` and name the upstream. What the registry holds is served as
+  always, and the files of a revision it has listed can still come from
+  any upstream that has the revision.
+- **A repository whose upstream is no longer configured** (you removed or
+  changed that address) belongs to none: its names are asked of the
+  upstreams in order, and the first mirror or sync that one answers binds
+  it to that one. The server logs that once, at `INFO`, as `repository now
+  comes from another upstream`, with both addresses. Pull-through does not
+  bind it. With one upstream configured there is nothing to choose
+  between, and the address is updated, as it always was, when a revision
+  is recorded.
+
+Two things that v0.6.1 did are gone on purpose: a later upstream, asked
+while an earlier one was down, no longer adds branches and tags to a
+repository that came from the earlier one; and an earlier upstream,
+once back, no longer takes over a repository recorded from a later one.
 
 Tags never move, whichever upstream answers.
 
@@ -827,23 +862,29 @@ REGISTRY_UPSTREAM_TOKEN_2=hf_...      # a Hugging Face token
 ```
 
 With A down, B serves what the hub has; with the hub down, B serves what
-A has. Every copy is verified against the digests in the listing, so a
-registry in the chain cannot hand on bytes other than the ones the
-listing names. Avoid a cycle in which each registry asks only the other
+A has. That is for repositories B does not hold yet: one B holds keeps
+taking its branches, tags and listings from the upstream it came from,
+while its files can come from either. Every copy is verified against the
+digests in the listing, so a registry in the chain cannot hand on bytes
+other than the ones the listing names. Avoid a cycle in which each registry asks only the other
 and nothing else: a revision neither holds is then looked for back and
 forth until one of them gives up.
 
 ### What it does not do
 
 - It does not merge listings, or pick the newer of two branches.
+- It does not ask another upstream for the names of a repository it
+  holds, even while that repository's own upstream is down.
+- It does not move a repository to another upstream by itself, except
+  one whose upstream is no longer configured.
 - It does not move to another upstream in the middle of a file already
   being sent to a client.
 - It does not spread load: the first upstream that answers takes every
   request, and the others are asked only when it does not have what is
   asked for, or fails.
-- It does not remember which upstream has which repository, beyond the
-  provenance of the revisions it recorded and its breakers, which last
-  until a restart.
+- It does not remember which upstream has which repository, beyond where
+  each repository and revision was recorded from, and its breakers, which
+  last until a restart.
 
 ### Seeing how they are doing
 
@@ -856,6 +897,11 @@ when it last answered and last failed, with the cause:
 1  https://huggingface.co      yes    open     2026-11-20 09:12  2026-11-20 09:40: it answered 503 (unavailable)
 2  https://models.example.com  no     closed   2026-11-20 09:41  -
 ```
+
+`modelctl inspect` shows which upstream a repository's names are asked
+of (`Names from:`), and `modelctl follow list` shows each followed
+repository's upstream by its place in the list, or `not configured`; the
+API has the same as `upstream_position` and `binding`.
 
 With several upstreams the metrics count each by its place in the list
 (the `upstream` metrics, under [Monitoring](#monitoring)), and the

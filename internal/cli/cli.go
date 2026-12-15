@@ -572,6 +572,9 @@ func cmdInspect(e *env, args []string) error {
 	fmt.Fprintf(e.stdout, "Repository: %s\n", shown(d.Name, d.Type))
 	if d.Upstream != "" {
 		fmt.Fprintf(e.stdout, "Mirror of:  %s/%s\n", d.Upstream, key) // the key is the path on the hub
+		if b := boundTo(d.UpstreamPosition, d.Binding); b != "" {
+			fmt.Fprintf(e.stdout, "Names from: %s\n", b)
+		}
 	}
 	tw := c.table()
 	fmt.Fprintln(tw, "\nREF\tKIND\tREVISION")
@@ -593,6 +596,18 @@ func cmdInspect(e *env, args []string) error {
 		}
 	}
 	return tw.Flush()
+}
+
+// boundTo says which upstream a repository's branches, tags and listings
+// are asked of, from its binding; empty when the registry did not say.
+func boundTo(position int, binding string) string {
+	switch binding {
+	case client.BindingBound:
+		return fmt.Sprintf("upstream %d, and no other", position)
+	case client.BindingUnconfigured:
+		return "the upstreams in order: the one it came from is no longer configured, and the next mirror or sync binds it to the one that answers"
+	}
+	return ""
 }
 
 func cmdDelete(e *env, args []string) error {

@@ -185,6 +185,19 @@ are exercised), `task build`, `task docker`.
   request the upstream answers under the name of a held repository is
   answered from what is held or not at all (`puller.underHeldName`).
   `modelctl mirror` and syncs move branches; pull-through does not.
+- **A held repository's names come only from its own upstream.** A
+  repository recorded from an upstream is bound to the one its
+  `repos.upstream` names. Its branches, its tags and the listing of any
+  of its revisions, by name or by id, are asked of that upstream and of no
+  other, by a sync, a mirror and pull-through alike; while it is down,
+  nothing about those names changes. A file's content may still come from
+  any upstream, since it is verified against the recorded listing. Which
+  upstreams may be asked about a repository is decided in one place,
+  `Upstreams.route` (`internal/mirror/route.go`), and every operation takes
+  its candidates from there; `Plan.ExecuteWith`, `Plan.RecordLazy` and
+  `MirrorRefsFrom` check the listing's upstream again before they record.
+  Do not hand an operation a list of upstreams of its own making.
+  `internal/server/binding_test.go` is where a case joins.
 - **Small request bodies are read with `Server.readJSON` or
   `Server.formValue`**, which bound their size and the time the client has
   to send them. Blob and file transfers are deliberately unbounded in

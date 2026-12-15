@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/model-delivery/registry/internal/kit"
 )
 
 // A followed repository is one the registry keeps up to date with its
@@ -90,6 +92,9 @@ type Follow struct {
 	LastErrorAt time.Time `json:"last_error_at,omitzero"`
 	// Failures is how many checks in a row have failed.
 	Failures int `json:"failures,omitempty"`
+	// Upstream is the repository's upstream field, with any password masked:
+	// the upstream it is checked against.
+	Upstream string `json:"upstream,omitempty"`
 }
 
 // Key is the followed repository's key (RepoKey).
@@ -168,15 +173,16 @@ func (r *Registry) Unfollow(ctx context.Context, key string) error {
 }
 
 const followCols = `SELECT r.name, r.type, f.branch, f.all_refs, f.created_at, f.checked_at, f.succeeded_at, f.changed_at,
-	f.error, f.error_at, f.failures FROM follows f JOIN repos r ON r.id = f.repo_id`
+	f.error, f.error_at, f.failures, r.upstream FROM follows f JOIN repos r ON r.id = f.repo_id`
 
 func scanFollow(row rowScanner) (Follow, error) {
 	var f Follow
 	var created, checked, succeeded, changed, errorAt string
 	if err := row.Scan(&f.Name, &f.Type, &f.Branch, &f.AllRefs, &created, &checked, &succeeded, &changed,
-		&f.LastError, &errorAt, &f.Failures); err != nil {
+		&f.LastError, &errorAt, &f.Failures, &f.Upstream); err != nil {
 		return Follow{}, err
 	}
+	f.Upstream = kit.RedactPasswords(f.Upstream)
 	var err error
 	if f.CreatedAt, err = parseTime(created); err != nil {
 		return Follow{}, err

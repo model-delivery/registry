@@ -4,6 +4,7 @@
 # Key paths and their JSON types; "?" marks a key that is not always sent.
 # Adding a key is fine. Removing or renaming one is a breaking change (CONTRIBUTING.md).
 repository object
+repository.binding? string
 repository.created_at string
 repository.name string
 repository.refs array
@@ -26,6 +27,7 @@ repository.revisions[].source string
 repository.revisions[].upstream? string
 repository.type? string
 repository.upstream? string
+repository.upstream_position? number
 revision object
 revision.created_at string
 revision.files array

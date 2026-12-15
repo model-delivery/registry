@@ -71,6 +71,7 @@ func (s *Server) apiListRepos(typ registry.RepoType) http.HandlerFunc {
 // repoDetail is the body of GET /api/v1/repos/{repo}.
 type repoDetail struct {
 	registry.Repo
+	binding
 	Refs      []registry.Ref           `json:"refs"`
 	Revisions []registry.CommitSummary `json:"revisions"`
 }
@@ -89,7 +90,7 @@ func (s *Server) describeRepo(ctx context.Context, name string) (repoDetail, err
 	if err != nil {
 		return repoDetail{}, err
 	}
-	return repoDetail{Repo: repo, Refs: refs, Revisions: commits}, nil
+	return repoDetail{Repo: repo, binding: s.bindingOf(repo.Key(), repo.Upstream), Refs: refs, Revisions: commits}, nil
 }
 
 func (s *Server) apiGetRepo(typ registry.RepoType) http.HandlerFunc {
@@ -331,7 +332,9 @@ func (s *Server) apiMirror(w http.ResponseWriter, r *http.Request) {
 	started := s.now()
 	// The last event Execute sends on success is the "done" line.
 	s.m.mirrorsStarted.Inc()
-	res, err := plan.Execute(r.Context(), s.reg, mirror.DefaultConcurrency, func(e mirror.Event) { events <- e })
+	res, err := plan.ExecuteWith(r.Context(), s.reg, mirror.Options{
+		Concurrency: mirror.DefaultConcurrency, Progress: func(e mirror.Event) { events <- e }, Rebound: s.rebound,
+	})
 	close(events)
 	<-done
 	if err != nil {
@@ -397,6 +400,7 @@ func (s *Server) mirrorAllRefs(w http.ResponseWriter, r *http.Request, up *mirro
 		Concurrency: mirror.DefaultConcurrency,
 		Progress:    func(e mirror.Event) { events <- e },
 		Describe:    func(err error) string { return s.mirrorFailure(key, "", err) },
+		Rebound:     s.rebound,
 	})
 	close(events)
 	<-done

@@ -158,7 +158,7 @@ func cmdFollow(e *env, args []string) error {
 			return nil
 		}
 		tw := c.table()
-		fmt.Fprintln(tw, "REPOSITORY\tFOLLOWS\tLAST CHECK\tLAST SUCCESS\tLAST CHANGE\tLAST ERROR")
+		fmt.Fprintln(tw, "REPOSITORY\tFOLLOWS\tUPSTREAM\tLAST CHECK\tLAST SUCCESS\tLAST CHANGE\tLAST ERROR")
 		for _, f := range list.Follows {
 			lastErr := printable(f.LastError)
 			if lastErr == "" {
@@ -166,7 +166,7 @@ func cmdFollow(e *env, args []string) error {
 			} else if f.Failures > 1 {
 				lastErr = fmt.Sprintf("%s (%d checks in a row)", lastErr, f.Failures)
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", shown(f.Name, f.Type), follows(f), when(f.LastCheck), when(f.LastSuccess), when(f.LastChange), lastErr)
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", shown(f.Name, f.Type), follows(f), followedUpstream(f), when(f.LastCheck), when(f.LastSuccess), when(f.LastChange), lastErr)
 		}
 		if err := tw.Flush(); err != nil {
 			return err
@@ -246,4 +246,16 @@ func cmdSync(e *env, args []string) error {
 	}
 	fmt.Fprintf(e.stdout, "Checked %s against the upstream: %s\n", shown(res.Name, res.Type), state)
 	return nil
+}
+
+// followedUpstream is which upstream a followed repository is checked
+// against, by its place in the list: what a FollowEntry's binding says.
+func followedUpstream(f client.FollowEntry) string {
+	switch f.Binding {
+	case client.BindingBound:
+		return fmt.Sprint(f.UpstreamPosition)
+	case client.BindingUnconfigured:
+		return "not configured"
+	}
+	return "-"
 }

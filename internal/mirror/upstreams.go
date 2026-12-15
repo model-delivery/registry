@@ -14,6 +14,7 @@ import (
 
 	"github.com/model-delivery/registry/internal/blob"
 	"github.com/model-delivery/registry/internal/kit"
+	"github.com/model-delivery/registry/internal/registry"
 )
 
 // Several upstreams, tried in order.
@@ -48,7 +49,9 @@ import (
 // a name only when the earlier ones do not have the repository or failed;
 // an upstream that has the repository and not the name ends the search with
 // "not found". A revision id names the same content everywhere, so for an
-// id every upstream is asked in turn.
+// id every upstream is asked in turn. All of this is for a repository the
+// registry does not hold yet: one it holds from an upstream is bound to that
+// upstream, which alone is asked for its names (route.go).
 //
 // A listing is taken whole from one upstream, never merged. Once a
 // revision's listing is recorded, each of its files may come from any
@@ -146,6 +149,9 @@ type Upstreams struct {
 	observe Observer
 	// breaker is off with a single upstream (see the note at the top).
 	breaker bool
+	// reg, when set, is where the repositories asked about are looked up,
+	// for the upstream each is bound to (route.go).
+	reg *registry.Registry
 }
 
 // member is one upstream of the list.
@@ -227,6 +233,14 @@ func (s *Upstreams) Position(endpoint string) int {
 		}
 	}
 	return 0
+}
+
+// member is the upstream at pos (from 1), if there is one.
+func (s *Upstreams) member(pos int) (member, bool) {
+	if pos < 1 || pos > len(s.members) {
+		return member{pos: pos, up: &Upstream{}}, false
+	}
+	return s.members[pos-1], true
 }
 
 // Status is what is known about one upstream, without its token.

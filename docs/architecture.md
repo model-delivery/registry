@@ -308,6 +308,11 @@ as if it were the only one:
   nowhere else: not to wherever a redirect leads, and not to another
   configured upstream.
 - The next page of a file listing must be on the host that sent the first.
+- How much of what an upstream lists is read is bounded: a revision's file
+  listing to 1,000,000 files, 10,000 pages, 16 MiB a page and 512 MiB in
+  all, and a description or a list of branches and tags to 32 MiB. The
+  largest Hub repositories list a few hundred thousand files. A listing
+  past a bound is refused as the upstream's failure, not cut short.
 - A redirect to another host is followed, since hubs keep file content on
   separate storage hosts, but not if that host is a loopback, private,
   link-local or unspecified address. The check is made against the

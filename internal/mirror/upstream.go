@@ -98,6 +98,9 @@ type Upstream struct {
 	// reconnections of one download. Tests set it so that running out of
 	// reconnections takes no time.
 	retryWait time.Duration
+	// listing, when set, replaces the bounds on a file listing. Tests set
+	// it so that a listing past them can be small.
+	listing listingBounds
 }
 
 func (u *Upstream) endpoint() string {
@@ -136,10 +139,8 @@ type Entry struct {
 const (
 	// maxRedirects is how many redirects one request follows, as net/http does.
 	maxRedirects = 10
-	// maxListingPages is how many pages of a file listing are followed
-	// before the listing is taken not to end.
-	maxListingPages = 10000
-	// maxInfoBytes is the most that is read of a model description.
+	// maxInfoBytes is the most that is read of a model description, and of
+	// a repository's list of branches and tags.
 	maxInfoBytes = 32 << 20
 	// maxLoggedErrorBody is how much of an error answer's body is logged.
 	maxLoggedErrorBody = 512
@@ -151,6 +152,70 @@ const (
 	maxResumes  = 5
 	resumeDelay = 500 * time.Millisecond
 )
+
+// Bounds on one revision's file listing. The listing is held in memory and
+// recorded in one transaction, so it has to end somewhere. The Hub's largest
+// repositories list a few hundred thousand files, in pages of 1,000 entries
+// of about 250 bytes each (some 250 KB a page). These bounds are several
+// times that; a listing past one of them is refused, not cut short.
+const (
+	// maxListingFiles is how many files one revision may list.
+	maxListingFiles = 1_000_000
+	// maxListingPages is how many pages of a file listing are followed.
+	maxListingPages = 10_000
+	// maxListingPageBytes is the most that is read of one page.
+	maxListingPageBytes = 16 << 20
+	// maxListingBytes is the most that is read of all the pages together:
+	// a million files at about 500 bytes each.
+	maxListingBytes = 512 << 20
+)
+
+// listingBounds are the bounds a file listing is held to. The zero value
+// means the constants above; tests set smaller ones.
+type listingBounds struct {
+	files, pages, pageBytes, bytes int64
+}
+
+func (b listingBounds) orDefault() listingBounds {
+	if b == (listingBounds{}) {
+		return listingBounds{files: maxListingFiles, pages: maxListingPages, pageBytes: maxListingPageBytes, bytes: maxListingBytes}
+	}
+	return b
+}
+
+// bounded reads at most limit bytes of r. Unlike io.LimitReader it does not
+// end quietly at the bound: an answer that goes on past it is an error, so
+// a document cut short is never taken for the whole of it.
+type bounded struct {
+	r     io.Reader
+	left  int64
+	read  int64
+	limit int64
+	what  string
+}
+
+func newBounded(r io.Reader, limit int64, what string) *bounded {
+	return &bounded{r: r, left: limit, limit: limit, what: what}
+}
+
+func (b *bounded) Read(p []byte) (int, error) {
+	if b.left <= 0 {
+		// The bound is reached. An answer that ends here is within it.
+		var one [1]byte
+		n, err := b.r.Read(one[:])
+		if n > 0 {
+			return 0, fmt.Errorf("the upstream's %s is larger than the %s this registry reads", b.what, kit.HumanBytes(b.limit))
+		}
+		return 0, err
+	}
+	if int64(len(p)) > b.left {
+		p = p[:b.left]
+	}
+	n, err := b.r.Read(p)
+	b.left -= int64(n)
+	b.read += int64(n)
+	return n, err
+}
 
 // get fetches rawURL, following redirects itself, one hop at a time, so
 // that each hop is checked before it is contacted:
@@ -322,7 +387,7 @@ func (u *Upstream) info(ctx context.Context, repo, revision string) (Info, error
 		return Info{}, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxInfoBytes))
+	raw, err := io.ReadAll(newBounded(resp.Body, maxInfoBytes, "model description"))
 	if err != nil {
 		return Info{}, fmt.Errorf("read upstream model info: %w", err)
 	}
@@ -370,7 +435,7 @@ func (u *Upstream) refs(ctx context.Context, repo string) ([]UpstreamRef, error)
 		Branches []listed `json:"branches"`
 		Tags     []listed `json:"tags"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxInfoBytes)).Decode(&doc); err != nil {
+	if err := json.NewDecoder(newBounded(resp.Body, maxInfoBytes, "list of branches and tags")).Decode(&doc); err != nil {
 		return nil, fmt.Errorf("parse upstream refs: %w", err)
 	}
 	if len(doc.Branches)+len(doc.Tags) > maxRefs {
@@ -400,11 +465,13 @@ func (u *Upstream) tree(ctx context.Context, repo, sha string) ([]Entry, error) 
 	if err != nil {
 		return nil, fmt.Errorf("the upstream address %q is not a URL", u.endpoint())
 	}
+	bound := u.listing.orDefault()
 	next := u.apiRepo(repo) + "/tree/" + url.PathEscape(sha) + "?recursive=true&expand=false"
 	var out []Entry
-	for pages := 0; next != ""; pages++ {
-		if pages > maxListingPages {
-			return nil, errors.New("upstream file listing does not end")
+	left := bound.bytes
+	for pages := int64(0); next != ""; pages++ {
+		if pages == bound.pages {
+			return nil, fmt.Errorf("upstream file listing goes on past %d pages, more than this registry reads", bound.pages)
 		}
 		resp, err := u.get(ctx, next, nil)
 		if err != nil {
@@ -420,14 +487,24 @@ func (u *Upstream) tree(ctx context.Context, repo, sha string) ([]Entry, error) 
 				Size int64  `json:"size"`
 			} `json:"lfs"`
 		}
-		err = json.NewDecoder(resp.Body).Decode(&page)
+		body := newBounded(resp.Body, bound.pageBytes, "file listing page")
+		if left < bound.pageBytes {
+			// The last of the bound on the whole listing; a breach names that.
+			body = newBounded(resp.Body, left, "file listing")
+			body.limit = bound.bytes
+		}
+		err = json.NewDecoder(body).Decode(&page)
 		_ = resp.Body.Close()
 		if err != nil {
 			return nil, fmt.Errorf("parse upstream file listing: %w", err)
 		}
+		left -= body.read
 		for _, e := range page {
 			if e.Type != "file" {
 				continue
+			}
+			if int64(len(out)) == bound.files {
+				return nil, fmt.Errorf("upstream file listing names more than %d files, more than this registry records for one revision", bound.files)
 			}
 			entry := Entry{Path: e.Path, Size: e.Size, OID: e.OID}
 			if e.LFS != nil {

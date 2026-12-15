@@ -122,6 +122,105 @@ func TestListingPaginationStaysOnTheUpstreamHost(t *testing.T) {
 	})
 }
 
+// pagedHub serves its files' listing one file a page.
+func pagedHub(t *testing.T, files map[string]string) *hub {
+	t.Helper()
+	h := newHub(t, files)
+	h.wrap = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != treePath {
+			return false
+		}
+		listing := h.listing()
+		page := 0
+		if c := r.URL.Query().Get("cursor"); c != "" {
+			page = int(c[0] - '0')
+		}
+		if page+1 < len(listing) {
+			w.Header().Set("Link", `<`+treePath+`?cursor=`+string(rune('0'+page+1))+`>; rel="next"`)
+		}
+		writeJSON(w, listing[page:page+1])
+		return true
+	}
+	return h
+}
+
+// A file listing is held in memory and recorded at once, so how much of it
+// is read is bounded: in files, in pages, in bytes a page and in bytes in
+// all. A listing past a bound is refused, not cut short.
+func TestFileListingsAreBounded(t *testing.T) {
+	t.Parallel()
+	files := map[string]string{"a.txt": "a", "b.txt": "b", "c.txt": "c"}
+	// Every page here is as long as the first: the names are all as long.
+	rec := httptest.NewRecorder()
+	writeJSON(rec, newHub(t, files).listing()[:1])
+	page := int64(rec.Body.Len())
+	roomy := listingBounds{files: 3, pages: 3, pageBytes: page, bytes: 3 * page}
+	tests := []struct {
+		name   string
+		bounds listingBounds
+		want   string // "" when the listing is read whole
+	}{
+		{"a listing at every bound is read whole", roomy, ""},
+		{"one file too many", listingBounds{files: 2, pages: 3, pageBytes: page, bytes: 3 * page}, "more than 2 files"},
+		{"one page too many", listingBounds{files: 3, pages: 2, pageBytes: page, bytes: 3 * page}, "past 2 pages"},
+		{"a page one byte too long", listingBounds{files: 3, pages: 3, pageBytes: page - 1, bytes: 3 * page}, "file listing page is larger"},
+		{"pages that together are one byte too long", listingBounds{files: 3, pages: 3, pageBytes: page, bytes: 3*page - 1}, "file listing is larger"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			up := &Upstream{Endpoint: pagedHub(t, files).URL, listing: tc.bounds}
+			entries, err := up.tree(context.Background(), "acme/tiny", hubSHA)
+			if tc.want == "" {
+				if err != nil || len(entries) != len(files) {
+					t.Fatalf("entries = %+v, %v; want all %d", entries, err, len(files))
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %d entries, %v; want an error saying %q", len(entries), err, tc.want)
+			}
+			// Answered as the upstream's failure, as every listing error is.
+			if _, err := Prepare(context.Background(), up, "acme/tiny", "main"); !FromUpstream(err) {
+				t.Fatalf("Prepare: %v, not attributed to the upstream", err)
+			}
+		})
+	}
+
+	t.Run("the default bounds are the named ones", func(t *testing.T) {
+		t.Parallel()
+		got := listingBounds{}.orDefault()
+		want := listingBounds{files: maxListingFiles, pages: maxListingPages, pageBytes: maxListingPageBytes, bytes: maxListingBytes}
+		if got != want {
+			t.Fatalf("got %+v, want %+v", got, want)
+		}
+	})
+}
+
+func TestBoundedReaderRefusesWhatGoesPastItsBound(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		body    string
+		limit   int64
+		wantErr bool
+	}{
+		{"", 0, false},
+		{"abc", 3, false},
+		{"abc", 4, false},
+		{"abcd", 3, true},
+		{"a", 0, true},
+	}
+	for _, tc := range tests {
+		got, err := io.ReadAll(newBounded(strings.NewReader(tc.body), tc.limit, "document"))
+		if (err != nil) != tc.wantErr {
+			t.Errorf("%q with bound %d: read %q, %v; want error %v", tc.body, tc.limit, got, err, tc.wantErr)
+		}
+		if !tc.wantErr && string(got) != tc.body {
+			t.Errorf("%q with bound %d: read %q", tc.body, tc.limit, got)
+		}
+	}
+}
+
 func writeJSON(w http.ResponseWriter, entries []map[string]any) {
 	var b bytes.Buffer
 	b.WriteString("[")

@@ -169,7 +169,10 @@ type repoUpsert struct {
 	// onlyFromUpstream refuses, with ErrLocalRepo, a repository that exists
 	// and did not come from an upstream.
 	onlyFromUpstream bool
-	now              string
+	// keepUpstream records upstream only for a repository it creates: an
+	// existing one keeps where it comes from.
+	keepUpstream bool
+	now          string
 }
 
 // upsertRepo finds the repository, creating it if it is new, and returns
@@ -192,7 +195,7 @@ func upsertRepo(ctx context.Context, tx dbtx, in repoUpsert) (int64, error) {
 		// Checked inside the transaction, so a repository created by a push
 		// between the caller's lookup and this one is still left alone.
 		return 0, fmt.Errorf("%w: %s", ErrLocalRepo, in.key)
-	case in.upstream != "":
+	case in.upstream != "" && !in.keepUpstream:
 		if _, err := tx.ExecContext(ctx, "UPDATE repos SET upstream = ? WHERE id = ?", in.upstream, id); err != nil {
 			return 0, err
 		}

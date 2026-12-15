@@ -323,8 +323,8 @@ row, and the exact routes.
 - **A sync only adds.** A branch or tag deleted upstream stays in the
   registry, and a tag moved upstream is reported, not moved.
 - **Pull-through caching never refreshes a branch it already holds.** It
-  fetches what the registry lacks; following is what keeps a branch
-  current.
+  fetches what the registry lacks, under whatever name it is asked for;
+  following is what keeps a branch current.
 - **`modelctl mirror` copies whole revisions.** To fetch only some files
   of a repository, use pull-through caching.
 - **Several upstreams are tried in order, not combined.** A revision's

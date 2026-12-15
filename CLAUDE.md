@@ -176,6 +176,13 @@ are exercised), `task build`, `task docker`.
   is set; `Server.resolve` checks, and `CommitLazy` checks again inside
   its transaction (`OnlyFromUpstream`). A stored blob is matched by git
   blob id only through `FindMirroredBlob`.
+- **Pull-through only adds.** It records revisions, branches a repository
+  does not have and tags; it never moves a branch the registry holds and
+  never changes an existing repository's `upstream`. `CommitLazy` enforces
+  both inside its transaction (`ErrBranchHeld`, `keepUpstream`), and a
+  request the upstream answers under the name of a held repository is
+  answered from what is held or not at all (`puller.underHeldName`).
+  `modelctl mirror` and syncs move branches; pull-through does not.
 - **Small request bodies are read with `Server.readJSON` or
   `Server.formValue`**, which bound their size and the time the client has
   to send them. Blob and file transfers are deliberately unbounded in

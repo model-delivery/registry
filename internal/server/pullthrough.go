@@ -403,7 +403,19 @@ func (p *puller) ensure(ctx context.Context, repo, rev string) (string, error) {
 			return "", fmt.Errorf("%w: %s is named %s upstream, which pull-through is not allowed to fetch",
 				mirror.ErrUpstreamNotFound, repo, plan.Repo)
 		}
+		if plan.Repo != repo {
+			if stored, held, err := p.underHeldName(ctx, repo, plan.Repo, rev); held || err != nil {
+				return stored, err
+			}
+		}
 		c, err := plan.RecordLazy(ctx, p.reg)
+		if errors.Is(err, registry.ErrBranchHeld) {
+			// A mirror or a sync recorded the branch since this job looked.
+			// It stays where it is, and is the answer.
+			if held, err := p.reg.Resolve(ctx, plan.Repo, rev); err == nil {
+				return held.Key(), nil
+			}
+		}
 		if err != nil {
 			p.log.Warn("pull-through could not record the revision", "repo", plan.Repo, "sha", plan.Info.SHA, "error", err)
 			return "", err
@@ -413,6 +425,33 @@ func (p *puller) ensure(ctx context.Context, repo, rev string) (string, error) {
 			"sha", c.SHA, "files", len(plan.Entries), "bytes", plan.Bytes(), "upstream", plan.UpstreamPosition())
 		return c.Key(), nil
 	})
+}
+
+// underHeldName handles a request for repo that the upstream answered under
+// another name, canonical, when the registry already holds a repository of
+// that name: held reports whether it does. Pull-through does not refresh a
+// repository it holds, and another name is no way around that. The request
+// is answered from what the registry holds under canonical if rev resolves
+// there already (a branch at the registry's revision, a tag, a revision
+// id); otherwise it is "not found", and nothing is recorded either way. A
+// repository created here is never answered for under another name.
+func (p *puller) underHeldName(ctx context.Context, repo, canonical, rev string) (stored string, held bool, err error) {
+	r, err := p.reg.GetRepo(ctx, canonical)
+	switch {
+	case errors.Is(err, registry.ErrRepoNotFound):
+		return "", false, nil
+	case err != nil:
+		return "", true, err
+	}
+	if r.Upstream != "" {
+		if c, err := p.reg.Resolve(ctx, canonical, rev); err == nil {
+			return c.Key(), true, nil
+		}
+	}
+	p.log.Info("pull-through did not fetch a revision: the upstream names the repository differently, the registry already holds it under that name, and pull-through does not add to a repository it holds under another name",
+		"repo", repo, "canonical", canonical, "revision", rev)
+	return "", true, fmt.Errorf("%w: %s is named %s upstream, which the registry already holds; pull-through does not add to it under another name",
+		mirror.ErrUpstreamNotFound, repo, canonical)
 }
 
 // ensureFile fetches the content of one pending file of revision c, and

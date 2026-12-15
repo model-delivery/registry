@@ -435,6 +435,16 @@ name the upstream answered with, so neither a rename upstream nor a push
 that lands in between gets around it. For names not held at all, the
 operator's allow list is the control.
 
+**Only adding.** Pull-through records with `CommitLazy`, which creates a
+revision, a branch the repository lacks and tags, and refuses
+(`ErrBranchHeld`, recording nothing) to move a branch that names another
+revision; an existing repository keeps its `upstream`. Both are checked
+inside the recording transaction, so no caller can forget them. When the
+upstream answers under another name and the registry already holds that
+name, the request is answered from what it holds if the revision resolves
+there, and is "not found" otherwise. Moving a branch is for `modelctl
+mirror` and for syncs.
+
 A revision cannot be built on (by an upload that merges into its branch)
 while it has pending files, because that would record a new revision
 referring to content the registry has never seen.

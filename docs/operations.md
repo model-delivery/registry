@@ -460,7 +460,17 @@ What to expect:
   holds is served as recorded, even if it has moved upstream. Clients that
   pin a revision id always get exactly that revision. To pick up a newer
   `main`, run `modelctl mirror`, or follow the repository (see
-  [Keeping mirrors up to date](#keeping-mirrors-up-to-date)).
+  [Keeping mirrors up to date](#keeping-mirrors-up-to-date)). Pull-through
+  adds revisions and branches the registry does not have; it never moves
+  a branch it holds and never changes where a repository comes from.
+- **Another name for a held repository changes nothing.** When the
+  upstream answers a request under the name it now gives the repository
+  (after a rename, say), and the registry already holds the repository
+  under that name, the request is answered from what the registry holds if
+  the revision is there (a branch at the registry's revision, a tag, a
+  revision id), and is "not found" otherwise; the server's log says why.
+  Up to v0.6.1 such a request could record the upstream's revision and
+  move the held branch.
 - **A file that was never downloaded still depends on the upstream.** If
   the upstream is unreachable, files already fetched are served and the
   others fail with an error saying so. To make a whole revision available
@@ -668,6 +678,27 @@ reached, the registry carries on from the second; when that one is
 another Model Delivery registry, the two back each other up. A single
 address, with no comma, means exactly what it always has, and with one
 upstream nothing in this section changes how the registry behaves.
+
+**A name belongs to whichever upstream answers for it.** The registry
+does not tie a repository to the upstream it came from. The first
+upstream that has a repository decides what its names point at, whoever
+owns that name there, and a later upstream is asked when an earlier one
+cannot be reached. So with a public hub in the list beside a private
+one, the public hub can answer for a private name: listed first, as soon
+as someone creates that name on it (a sync of a followed repository then
+moves its branches to the public hub's revisions); listed second,
+whenever the private hub is down. What you can do today:
+
+- List the private hub first. The public one then answers for a private
+  name only while the private one is down or does not have it, and a sync
+  answered by it does not move a branch that came from the private hub
+  (see [When upstreams disagree](#when-upstreams-disagree)).
+- Keep private namespaces out of pull-through with
+  `REGISTRY_PULL_THROUGH_ALLOW`, and mirror those repositories explicitly
+  with `modelctl mirror`. `modelctl inspect --json` shows which upstream
+  each revision came from.
+- Require a token for downloads too (`REGISTRY_REQUIRE_AUTH`), so that
+  only people you know can make the registry fetch on their request.
 
 ### Tokens
 

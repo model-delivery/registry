@@ -185,6 +185,75 @@ func TestCommitLazyOnlyFromUpstream(t *testing.T) {
 	}
 }
 
+// CommitLazy, pull-through's way of recording, adds revisions and creates
+// branches. It never moves a branch the repository has, and never changes
+// where an existing repository comes from; it records nothing when asked
+// to move a branch.
+func TestCommitLazyNeverMovesABranchOrRehomesARepository(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := open(t)
+	const first, second = "https://first.example", "https://second.example"
+	held, err := r.Commit(ctx, CommitInput{Repo: "acme/model", Branch: "main", Source: SourceMirror, Upstream: first,
+		Files: []File{file(t, r, "x", "x")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	listing := []File{{Path: "a.bin", Size: 1, GitOID: strings.Repeat("a", 40)}}
+	other := strings.Repeat("b", 40)
+	state := func() (string, map[string]string) {
+		t.Helper()
+		repo, err := r.GetRepo(ctx, "acme/model")
+		if err != nil {
+			t.Fatal(err)
+		}
+		list, err := r.Refs(ctx, repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		refs := map[string]string{}
+		for _, ref := range list {
+			refs[ref.Name] = ref.SHA
+		}
+		return repo.Upstream, refs
+	}
+
+	// Moving main is refused, and nothing of the revision is recorded.
+	_, err = r.CommitLazy(ctx, LazyInput{Repo: "acme/model", Branch: "main", SHA: upstreamSHA, Files: listing,
+		Upstream: second, OnlyFromUpstream: true})
+	if !errors.Is(err, ErrBranchHeld) {
+		t.Fatalf("moving main: %v, want ErrBranchHeld", err)
+	}
+	if _, err := r.Resolve(ctx, "acme/model", upstreamSHA); !errors.Is(err, ErrRevisionNotFound) {
+		t.Fatalf("the revision was recorded: %v", err)
+	}
+	if up, refs := state(); up != first || refs["main"] != held.SHA || len(refs) != 1 {
+		t.Fatalf("upstream %q, refs %v; want %s and main at %s", up, refs, first, held.SHA)
+	}
+
+	// A new branch, and a revision with no branch, are recorded; the
+	// repository's upstream stays the first, and each revision keeps its own.
+	if _, err := r.CommitLazy(ctx, LazyInput{Repo: "acme/model", Branch: "dev", SHA: upstreamSHA, Files: listing,
+		Upstream: second, OnlyFromUpstream: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.CommitLazy(ctx, LazyInput{Repo: "acme/model", SHA: other, Files: listing, Upstream: second}); err != nil {
+		t.Fatal(err)
+	}
+	if up, refs := state(); up != first || refs["main"] != held.SHA || refs["dev"] != upstreamSHA {
+		t.Fatalf("upstream %q, refs %v", up, refs)
+	}
+	if c, err := r.Resolve(ctx, "acme/model", other); err != nil || c.Upstream != second {
+		t.Fatalf("the revision's own upstream: %+v, %v", c, err)
+	}
+	// Recording again what a branch already names moves nothing and is
+	// not refused.
+	if _, err := r.CommitLazy(ctx, LazyInput{Repo: "acme/model", Branch: "dev", SHA: upstreamSHA, Files: listing,
+		Upstream: second, OnlyFromUpstream: true}); err != nil {
+		t.Fatalf("recording dev's revision again: %v", err)
+	}
+}
+
 // A data directory written before pending files existed must open, keep
 // everything it had, and gain the new table.
 func TestUpgradeFromSchemaVersion1(t *testing.T) {

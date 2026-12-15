@@ -55,8 +55,14 @@ type LazyInput struct {
 }
 
 // CommitLazy records a revision whose files are all pending. If the
-// revision is already recorded, complete or not, only the branch is moved
-// and the tags created.
+// revision is already recorded, complete or not, only the branch and the
+// tags are created.
+//
+// It is how pull-through records, and it only ever adds: a revision, a
+// branch the repository does not have, a tag. A branch that exists and
+// names another revision is refused with ErrBranchHeld and nothing is
+// recorded, and an existing repository keeps its upstream. Moving a branch
+// is for mirroring and following (Commit, CompleteRevision).
 func (r *Registry) CommitLazy(ctx context.Context, in LazyInput) (Commit, error) {
 	if err := ValidateRepoKey(in.Repo); err != nil {
 		return Commit{}, err
@@ -83,7 +89,8 @@ func (r *Registry) CommitLazy(ctx context.Context, in LazyInput) (Commit, error)
 	defer func() { _ = tx.Rollback() }()
 	at, now := r.clock()
 
-	repoID, err := upsertRepo(ctx, tx, repoUpsert{key: in.Repo, upstream: in.Upstream, onlyFromUpstream: in.OnlyFromUpstream, now: now})
+	repoID, err := upsertRepo(ctx, tx, repoUpsert{key: in.Repo, upstream: in.Upstream, onlyFromUpstream: in.OnlyFromUpstream,
+		keepUpstream: true, now: now})
 	if err != nil {
 		return Commit{}, err
 	}
@@ -109,7 +116,7 @@ func (r *Registry) CommitLazy(ctx context.Context, in LazyInput) (Commit, error)
 			}
 		}
 	}
-	if err := moveBranch(ctx, tx, repoID, in.Branch, in.SHA, now); err != nil {
+	if err := createBranch(ctx, tx, repoID, in.Branch, in.SHA, now); err != nil {
 		return Commit{}, err
 	}
 	if err := createTags(ctx, tx, repoID, in.Tags, in.SHA, now); err != nil {
@@ -119,6 +126,31 @@ func (r *Registry) CommitLazy(ctx context.Context, in LazyInput) (Commit, error)
 		return Commit{}, err
 	}
 	return c, nil
+}
+
+// createBranch points a new branch at sha. A branch that already names sha
+// is left as it is; one that names another revision is refused with
+// ErrBranchHeld, checked here, inside the transaction that records, so that
+// a branch another request moved since the caller looked is not moved
+// again. An empty branch name does nothing.
+func createBranch(ctx context.Context, tx dbtx, repoID int64, branch, sha, now string) error {
+	if branch == "" {
+		return nil
+	}
+	var kind RefKind
+	var cur string
+	err := tx.QueryRowContext(ctx, "SELECT kind, sha FROM refs WHERE repo_id = ? AND name = ?", repoID, branch).Scan(&kind, &cur)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return moveBranch(ctx, tx, repoID, branch, sha, now)
+	case err != nil:
+		return err
+	case kind == KindTag:
+		return fmt.Errorf("%w: %q is a tag and cannot be moved", ErrConflict, branch)
+	case cur != sha:
+		return fmt.Errorf("%w: %q names %s", ErrBranchHeld, branch, cur)
+	}
+	return nil
 }
 
 // Fulfil turns a pending file into a stored one. The content must already

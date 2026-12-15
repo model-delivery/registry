@@ -91,8 +91,9 @@ Returns the repository's `name`, `upstream` (if it was mirrored) and
 `updated_at`) and its `revisions`, newest first (`repo`, `sha`, `parent`,
 `message`, `source` of `push` or `mirror`, `upstream`, `files`, `bytes`,
 `created_at`; `parent`, `message` and `upstream` are absent when empty).
-A repository's `upstream` is where its latest revision from upstream came
-from; a revision's `upstream` is the upstream its listing was taken from,
+A repository's `upstream` is where its latest revision from a mirror or
+a sync came from, or, for one only pull-through has filled, where the
+first came from (up to v0.6.1, pull-through changed it too); a revision's `upstream` is the upstream its listing was taken from,
 and is absent for a revision that was pushed or that was recorded by
 v0.5.0 or earlier, which kept only the repository's. A password written
 in an upstream's address is masked (`https://svc:xxxxx@hub.internal`),

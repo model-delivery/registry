@@ -39,6 +39,9 @@ var (
 	// ErrLocalRepo refuses to add an upstream revision, on a reader's
 	// request, to a repository that was created in this registry.
 	ErrLocalRepo = errors.New("repository was created in this registry, not from an upstream")
+	// ErrBranchHeld refuses to move a branch the registry holds when
+	// pull-through records a revision (CommitLazy). It is a conflict.
+	ErrBranchHeld = fmt.Errorf("%w: pull-through does not move a branch the registry holds", ErrConflict)
 	// ErrBranchMoved is the conflict of a commit made against a revision
 	// its branch no longer points at (CommitInput.ExpectParent). It is an
 	// ErrConflict too.

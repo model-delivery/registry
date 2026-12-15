@@ -1,0 +1,16 @@
+# modelctl mirror acme/tiny --all-refs --follow --json
+# Key paths and their JSON types; "?" marks a key that is not always sent.
+# Adding a key is fine. Removing or renaming one is a breaking change (CONTRIBUTING.md).
+bytes number
+downloaded_bytes number
+event string
+refs array
+refs[] object
+refs[].detail? string
+refs[].kind string
+refs[].name string
+refs[].outcome string
+refs[].previous? string
+refs[].sha? string
+repo string
+reused_bytes number

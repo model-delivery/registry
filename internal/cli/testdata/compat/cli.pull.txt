@@ -1,0 +1,9 @@
+# modelctl pull acme/pushed --dir {path} --json
+# modelctl pull acme/table --repo-type dataset --dir {path} --json
+# Key paths and their JSON types; "?" marks a key that is not always sent.
+# Adding a key is fine. Removing or renaming one is a breaking change (CONTRIBUTING.md).
+dir string
+files number
+repo string
+repo_type? string
+sha string

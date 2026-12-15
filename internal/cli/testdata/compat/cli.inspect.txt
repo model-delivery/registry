@@ -1,0 +1,24 @@
+# modelctl inspect acme/pushed --json
+# modelctl inspect acme/tiny --json
+# Key paths and their JSON types; "?" marks a key that is not always sent.
+# Adding a key is fine. Removing or renaming one is a breaking change (CONTRIBUTING.md).
+created_at string
+name string
+refs array
+refs[] object
+refs[].kind string
+refs[].name string
+refs[].sha string
+refs[].updated_at string
+revisions array
+revisions[] object
+revisions[].bytes number
+revisions[].created_at string
+revisions[].files number
+revisions[].message string
+revisions[].parent? string
+revisions[].repo string
+revisions[].sha string
+revisions[].source string
+revisions[].upstream? string
+upstream? string

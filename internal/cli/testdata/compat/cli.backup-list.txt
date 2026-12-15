@@ -1,0 +1,8 @@
+# modelctl backup list --json
+# Key paths and their JSON types; "?" marks a key that is not always sent.
+# Adding a key is fine. Removing or renaming one is a breaking change (CONTRIBUTING.md).
+backups array
+backups[] object
+backups[].created_at string
+backups[].name string
+backups[].size number

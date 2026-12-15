@@ -1,0 +1,35 @@
+# Keys that modelctl --json printed in v0.6.1 and no longer prints, on purpose.
+# A line is: the document, the key, and why. TestCompatDocumentsKeepTheirKeys
+# checks that each document exists and that its golden file no longer
+# requires the key.
+#
+# Up to v0.6.1, mirror --json re-encoded the done line from the client's
+# type for every kind of line, so it also printed the keys of the other
+# kinds, always empty. Since then it prints the registry's own line, which
+# has none of them. The totals and ref of the done line are still printed,
+# even when zero or empty.
+cli.mirror path       # a file line's key; always "" on the done line
+cli.mirror status     # a file line's key; always ""
+cli.mirror size       # a file line's key; always 0
+cli.mirror error      # the error line's key; always "" (a failure exits 1 and prints nothing)
+cli.mirror kind       # a ref line's key; always ""
+cli.mirror outcome    # a ref line's key; always ""
+cli.mirror previous   # a ref line's key; always ""
+cli.mirror detail     # a ref line's key; always ""
+cli.mirror refs       # the --all-refs done line's key; always null
+cli.mirror-all-refs sha       # one revision's key; always "" (each ref has its own sha)
+cli.mirror-all-refs ref       # one revision's key; always ""
+cli.mirror-all-refs files     # one revision's key; always 0, which was wrong: files are not counted here
+cli.mirror-all-refs path      # a file line's key; always ""
+cli.mirror-all-refs status    # a file line's key; always ""
+cli.mirror-all-refs size      # a file line's key; always 0
+cli.mirror-all-refs error     # the error line's key; always ""
+cli.mirror-all-refs kind      # a ref line's key; always "" (each ref has its own kind)
+cli.mirror-all-refs outcome   # a ref line's key; always "" (each ref has its own outcome)
+cli.mirror-all-refs previous  # a ref line's key; always ""
+cli.mirror-all-refs detail    # a ref line's key; always ""
+# Each ref's result is now printed as the registry sends it, as sync --json
+# already printed it in v0.6.1: these three are left out when empty.
+cli.mirror-all-refs refs[].sha       # absent for a ref deleted upstream, which has no upstream revision
+cli.mirror-all-refs refs[].previous  # absent for a ref the registry did not have before
+cli.mirror-all-refs refs[].detail    # absent for mirrored and unchanged, which need no explanation

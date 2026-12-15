@@ -1,0 +1,10 @@
+# POST /api/v1/datasets/acme/api/commits
+# POST /api/v1/repos/acme/api/commits
+# Key paths and their JSON types; "?" marks a key that is not always sent.
+# Adding a key is fine. Removing or renaming one is a breaking change (CONTRIBUTING.md).
+created_at string
+message? string
+repo string
+repo_type? string
+sha string
+source string

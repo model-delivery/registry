@@ -1,0 +1,5 @@
+# DELETE /api/v1/datasets/local/data
+# Key paths and their JSON types; "?" marks a key that is not always sent.
+# Adding a key is fine. Removing or renaming one is a breaking change (CONTRIBUTING.md).
+blobs number
+bytes number

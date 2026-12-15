@@ -1,0 +1,5 @@
+# GET /api/v1/repos/acme/none
+# POST /api/v1/mirror
+# Key paths and their JSON types; "?" marks a key that is not always sent.
+# Adding a key is fine. Removing or renaming one is a breaking change (CONTRIBUTING.md).
+error string

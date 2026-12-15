@@ -1,0 +1,5 @@
+# modelctl token revoke ci --json
+# Key paths and their JSON types; "?" marks a key that is not always sent.
+# Adding a key is fine. Removing or renaming one is a breaking change (CONTRIBUTING.md).
+name string
+revoked boolean

@@ -1,0 +1,17 @@
+# POST /api/v1/datasets/acme/table/sync
+# POST /api/v1/repos/acme/tiny/sync
+# Key paths and their JSON types; "?" marks a key that is not always sent.
+# Adding a key is fine. Removing or renaming one is a breaking change (CONTRIBUTING.md).
+changed boolean
+checked_at string
+downloaded_bytes number
+error? string
+name string
+refs array|null
+refs[] object
+refs[].kind string
+refs[].name string
+refs[].outcome string
+refs[].previous string
+refs[].sha string
+type? string

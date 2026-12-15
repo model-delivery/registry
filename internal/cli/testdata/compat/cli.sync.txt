@@ -1,0 +1,15 @@
+# modelctl sync acme/tiny --json
+# Key paths and their JSON types; "?" marks a key that is not always sent.
+# Adding a key is fine. Removing or renaming one is a breaking change (CONTRIBUTING.md).
+changed boolean
+checked_at string
+downloaded_bytes number
+name string
+refs array
+refs[] object
+refs[].detail? string
+refs[].kind string
+refs[].name string
+refs[].outcome string
+refs[].previous string
+refs[].sha? string

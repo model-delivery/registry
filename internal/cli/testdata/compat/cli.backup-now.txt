@@ -1,0 +1,12 @@
+# modelctl backup now --json
+# Key paths and their JSON types; "?" marks a key that is not always sent.
+# Adding a key is fine. Removing or renaming one is a breaking change (CONTRIBUTING.md).
+backup object
+backup.created_at string
+backup.name string
+backup.size number
+contents object
+contents.repos number
+contents.revisions number
+contents.schema_version number
+contents.size number

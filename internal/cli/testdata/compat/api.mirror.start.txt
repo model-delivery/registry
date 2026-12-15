@@ -1,0 +1,9 @@
+# POST /api/v1/mirror, the start line
+# Key paths and their JSON types; "?" marks a key that is not always sent.
+# Adding a key is fine. Removing or renaming one is a breaking change (CONTRIBUTING.md).
+bytes number
+event string
+files number
+repo string
+repo_type? string
+sha string

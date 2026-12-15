@@ -1,0 +1,16 @@
+# modelctl mirror acme/table --repo-type dataset --json
+# modelctl mirror acme/tiny --json
+# modelctl mirror acme/tiny --revision old --json
+# modelctl mirror acme/tiny --revision v1 --json
+# modelctl mirror acme/tiny --revision {id} --json
+# Key paths and their JSON types; "?" marks a key that is not always sent.
+# Adding a key is fine. Removing or renaming one is a breaking change (CONTRIBUTING.md).
+bytes number
+downloaded_bytes number
+event string
+files number
+ref string
+repo string
+repo_type? string
+reused_bytes number
+sha string

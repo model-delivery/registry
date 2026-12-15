@@ -1,0 +1,13 @@
+# GET /api/v1/datasets
+# GET /api/v1/repos
+# Key paths and their JSON types; "?" marks a key that is not always sent.
+# Adding a key is fine. Removing or renaming one is a breaking change (CONTRIBUTING.md).
+repos array
+repos[] object
+repos[].created_at string
+repos[].name string
+repos[].revisions number
+repos[].stored_bytes number
+repos[].type? string
+repos[].updated_at string
+repos[].upstream? string

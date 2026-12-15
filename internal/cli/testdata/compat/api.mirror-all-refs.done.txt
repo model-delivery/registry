@@ -1,0 +1,17 @@
+# POST /api/v1/mirror, the done line
+# Key paths and their JSON types; "?" marks a key that is not always sent.
+# Adding a key is fine. Removing or renaming one is a breaking change (CONTRIBUTING.md).
+bytes number
+downloaded_bytes number
+event string
+refs array
+refs[] object
+refs[].detail? string
+refs[].kind string
+refs[].name string
+refs[].outcome string
+refs[].previous? string
+refs[].sha? string
+repo string
+repo_type? string
+reused_bytes number

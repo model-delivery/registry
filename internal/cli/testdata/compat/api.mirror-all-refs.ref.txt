@@ -1,0 +1,10 @@
+# POST /api/v1/mirror, the ref line
+# Key paths and their JSON types; "?" marks a key that is not always sent.
+# Adding a key is fine. Removing or renaming one is a breaking change (CONTRIBUTING.md).
+detail? string
+event string
+kind string
+outcome string
+previous? string
+ref string
+sha? string

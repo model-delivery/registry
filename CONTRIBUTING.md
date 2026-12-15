@@ -49,6 +49,11 @@ Without Task: `go test ./...` and
 - **Integrity comes first.** Nothing may be stored or served without being
   verified against its digest, and a failed operation must leave nothing
   half-visible.
+- **Scripts keep working.** `TestCompat*` in `internal/cli` holds the keys
+  of every `/api/v1` document and `--json` output, the exit codes and the
+  `serve` settings to golden files in `internal/cli/testdata/compat`. Adding
+  a key is fine. Removing or renaming one is a breaking change: it needs a
+  deliberate decision, a release note and `task test:compat:update`.
 - **Docs move with the code.** Update the README, `docs/` and command help
   in the same pull request. Two of these are checked: a test compares the
   routes in `docs/api.md` with the ones the server registers, and another

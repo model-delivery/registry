@@ -1,0 +1,13 @@
+# modelctl upstreams --json
+# Key paths and their JSON types; "?" marks a key that is not always sent.
+# Adding a key is fine. Removing or renaming one is a breaking change (CONTRIBUTING.md).
+upstreams array
+upstreams[] object
+upstreams[].breaker string
+upstreams[].last_failure string
+upstreams[].last_failure_cause string
+upstreams[].last_failure_reason string
+upstreams[].last_success string
+upstreams[].position number
+upstreams[].token boolean
+upstreams[].url string

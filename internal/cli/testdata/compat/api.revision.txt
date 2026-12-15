@@ -1,0 +1,22 @@
+# GET /api/v1/datasets/acme/table/revisions/main
+# GET /api/v1/repos/acme/lazy/revisions/main
+# GET /api/v1/repos/acme/pushed/revisions/main
+# GET /api/v1/repos/acme/tiny/revisions/v1
+# Key paths and their JSON types; "?" marks a key that is not always sent.
+# Adding a key is fine. Removing or renaming one is a breaking change (CONTRIBUTING.md).
+created_at string
+files array
+files[] object
+files[].git_oid string
+files[].lfs boolean
+files[].path string
+files[].pending boolean
+files[].sha256 string
+files[].size number
+message string
+parent? string
+repo string
+repo_type? string
+sha string
+source string
+upstream? string

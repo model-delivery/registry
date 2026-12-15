@@ -1,0 +1,18 @@
+# modelctl verify --json
+# Key paths and their JSON types; "?" marks a key that is not always sent.
+# Adding a key is fine. Removing or renaming one is a breaking change (CONTRIBUTING.md).
+blobs number
+bytes number
+failed number
+problems array
+problems[] object
+problems[].blobs number
+problems[].bytes number
+problems[].detail string
+problems[].event string
+problems[].failed number
+problems[].repos array
+problems[].repos[] string
+problems[].sha256 string
+problems[].size number
+problems[].status string

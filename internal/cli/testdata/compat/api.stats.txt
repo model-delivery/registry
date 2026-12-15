@@ -1,0 +1,8 @@
+# GET /api/v1/stats
+# Key paths and their JSON types; "?" marks a key that is not always sent.
+# Adding a key is fine. Removing or renaming one is a breaking change (CONTRIBUTING.md).
+blobs number
+logical_bytes number
+repos number
+revisions number
+stored_bytes number

@@ -1,0 +1,45 @@
+# modelctl inspect acme/lazy --revision main --json
+# modelctl inspect acme/pushed --revision main --json
+# modelctl inspect acme/table --repo-type dataset --revision main --json
+# Key paths and their JSON types; "?" marks a key that is not always sent.
+# Adding a key is fine. Removing or renaming one is a breaking change (CONTRIBUTING.md).
+repository object
+repository.created_at string
+repository.name string
+repository.refs array
+repository.refs[] object
+repository.refs[].kind string
+repository.refs[].name string
+repository.refs[].sha string
+repository.refs[].updated_at string
+repository.revisions array
+repository.revisions[] object
+repository.revisions[].bytes number
+repository.revisions[].created_at string
+repository.revisions[].files number
+repository.revisions[].message string
+repository.revisions[].parent? string
+repository.revisions[].repo string
+repository.revisions[].repo_type? string
+repository.revisions[].sha string
+repository.revisions[].source string
+repository.revisions[].upstream? string
+repository.type? string
+repository.upstream? string
+revision object
+revision.created_at string
+revision.files array
+revision.files[] object
+revision.files[].git_oid string
+revision.files[].lfs boolean
+revision.files[].path string
+revision.files[].pending boolean
+revision.files[].sha256 string
+revision.files[].size number
+revision.message string
+revision.parent? string
+revision.repo string
+revision.repo_type? string
+revision.sha string
+revision.source string
+revision.upstream? string

@@ -1,0 +1,16 @@
+# GET /api/v1/follows
+# Key paths and their JSON types; "?" marks a key that is not always sent.
+# Adding a key is fine. Removing or renaming one is a breaking change (CONTRIBUTING.md).
+follows array
+follows[] object
+follows[].all_refs? boolean
+follows[].branch? string
+follows[].created_at string
+follows[].failures? number
+follows[].last_check string
+follows[].last_error? string
+follows[].last_error_at? string
+follows[].last_success string
+follows[].name string
+follows[].type? string
+interval_seconds number

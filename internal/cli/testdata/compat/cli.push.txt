@@ -1,0 +1,12 @@
+# modelctl push {path} acme/pushed --merge --message second --json
+# modelctl push {path} acme/pushed --tag v1 --message first --json
+# modelctl push {path} local/data --repo-type dataset --json
+# Key paths and their JSON types; "?" marks a key that is not always sent.
+# Adding a key is fine. Removing or renaming one is a breaking change (CONTRIBUTING.md).
+created_at string
+message? string
+parent? string
+repo string
+repo_type? string
+sha string
+source string

@@ -1,0 +1,10 @@
+# modelctl backup download {path} --json
+# Key paths and their JSON types; "?" marks a key that is not always sent.
+# Adding a key is fine. Removing or renaming one is a breaking change (CONTRIBUTING.md).
+contents object
+contents.repos number
+contents.revisions number
+contents.schema_version number
+contents.size number
+file string
+size number

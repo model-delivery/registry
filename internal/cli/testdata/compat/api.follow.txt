@@ -1,0 +1,9 @@
+# POST /api/v1/datasets/acme/table/follow
+# POST /api/v1/repos/acme/tiny/follow
+# Key paths and their JSON types; "?" marks a key that is not always sent.
+# Adding a key is fine. Removing or renaming one is a breaking change (CONTRIBUTING.md).
+all_refs? boolean
+branch? string
+created_at string
+name string
+type? string

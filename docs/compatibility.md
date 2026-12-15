@@ -50,7 +50,7 @@ registry you run.
 | Reading with `HF_TOKEN` from a registry that requires a token | And being refused without one |
 | `create_repo`, `upload_file`, `upload_folder`, `create_commit` | Adding, replacing and deleting files. **Large files need `HF_HUB_DISABLE_XET=1`**; see [Uploading](#uploading) |
 | `hf upload` | The command: a folder, one file, and a folder to a new branch |
-| `HfApi.get_paths_info` | For a model and for a dataset: files and directories by path. `expand` is ignored |
+| `HfApi.get_paths_info` | For a model and for a dataset: files and directories by path. `expand` is ignored. At most 1,000 paths a request (`huggingface_hub` splits its own long lists into 500) |
 | All of the above with `repo_type="dataset"`, and `HfApi.dataset_info` | See [Datasets](#datasets) for exactly which |
 | `snapshot_download` after a sync | A followed model whose upstream `main` moved and was synced: `main` gives the new revision's files and the earlier revision id still gives the earlier files, with the upstream gone (`TestHubClientAfterSync`) |
 | `snapshot_download` with [several upstreams](operations.md#several-upstreams) | Through pull-through, with the first upstream stopped: the model comes from the second, byte for byte (`TestHubClientWithTheFirstUpstreamStopped`). Through a chain, registry B listing registry A and then a hub: with A stopped B serves a model only the hub has, and with the hub stopped a model only A has (`TestHubClientThroughAChainOfRegistries`) |
@@ -256,7 +256,7 @@ What an upload does and does not do:
 | `GET /api/models/{repo}/revision/{revision}` | |
 | `GET /api/models/{repo}/tree/{revision}[/{directory}]` | `recursive` is honoured. All entries are returned in one response; there is no pagination |
 | `GET /api/models/{repo}/refs` | |
-| `POST /api/models/{repo}/paths-info/{revision}` | A form with `paths` (repeated); the entries `tree` gives, for the paths that exist. `expand` is ignored. Needs the read role, though it is a POST |
+| `POST /api/models/{repo}/paths-info/{revision}` | A form with `paths` (repeated); the entries `tree` gives, for the paths that exist. `expand` is ignored. At most 1,000 paths; more is `400`. Needs the read role, though it is a POST |
 | `HEAD`, `GET /{repo}/resolve/{revision}/{path}` | Sends `ETag`, `X-Repo-Commit`, `Content-Length`, `Accept-Ranges`; honours `Range` and `If-None-Match` |
 | `GET /api/whoami-v2` | Reports the registry token's name |
 | `POST /api/repos/create` | `type` of `model` (or none) or `dataset`; `space` is refused. `409` if the repository exists, which `exist_ok` clients accept |

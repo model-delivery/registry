@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"net/http"
 	"path"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -335,6 +334,10 @@ func (s *Server) hfPathsInfo(w http.ResponseWriter, r *http.Request, repo, rev s
 		hfError(w, http.StatusBadRequest, "could not read the form: "+err.Error())
 		return
 	}
+	if len(paths) > maxPathsInfo {
+		hfError(w, http.StatusBadRequest, fmt.Sprintf("%d paths were asked for in one request; ask for at most %d at a time", len(paths), maxPathsInfo))
+		return
+	}
 	c, err := s.resolve(r.Context(), repo, rev)
 	if err != nil {
 		s.hfFail(w, r, err)
@@ -345,21 +348,56 @@ func (s *Server) hfPathsInfo(w http.ResponseWriter, r *http.Request, repo, rev s
 		s.hfFail(w, r, err)
 		return
 	}
+	index := pathIndex{files: files}
 	out := []hfTreeEntry{}
 	for _, p := range paths {
 		p = strings.Trim(p, "/")
 		if p == "" {
 			continue
 		}
-		i, found := sort.Find(len(files), func(i int) int { return strings.Compare(p, files[i].Path) })
-		switch {
-		case found:
-			out = append(out, fileEntry(files[i]))
-		case slices.ContainsFunc(files, func(f registry.File) bool { return strings.HasPrefix(f.Path, p+"/") }):
+		if f, isFile, isDir := index.find(p); isFile {
+			out = append(out, fileEntry(f))
+		} else if isDir {
 			out = append(out, dirEntry(c, p))
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// maxPathsInfo is how many paths one paths-info request may name.
+// huggingface_hub splits the long lists it sends itself into 500.
+const maxPathsInfo = 1000
+
+// pathIndex finds a path among a revision's files, as a file or as a
+// directory, by binary search: the cost of one lookup grows with the log of
+// the number of files, not with the number. files is in path order.
+type pathIndex struct {
+	files []registry.File
+	// probes counts the paths compared, so a test can count the work.
+	probes int
+}
+
+// find reports whether p is a file of the revision, and if not, whether it
+// is a directory: a prefix of some file's path, up to a slash.
+func (x *pathIndex) find(p string) (f registry.File, isFile, isDir bool) {
+	i := x.search(0, p)
+	if i < len(x.files) && x.files[i].Path == p {
+		return x.files[i], true, false
+	}
+	// The paths under p/ are together in path order, from the first one
+	// at or after p/; if that one is not under p/, none is.
+	dir := p + "/"
+	j := x.search(i, dir)
+	return registry.File{}, false, j < len(x.files) && strings.HasPrefix(x.files[j].Path, dir)
+}
+
+// search is the index of the first file from 'from' on whose path is not
+// before p.
+func (x *pathIndex) search(from int, p string) int {
+	return from + sort.Search(len(x.files)-from, func(k int) bool {
+		x.probes++
+		return x.files[from+k].Path >= p
+	})
 }
 
 // lfsPointerSize is the length of the git-lfs pointer file for f.

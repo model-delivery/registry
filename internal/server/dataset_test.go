@@ -132,6 +132,21 @@ func TestDatasetHubRoutes(t *testing.T) {
 		}
 	})
 
+	t.Run("paths-info names at most 1000 paths at a time", func(t *testing.T) {
+		t.Parallel()
+		for n, want := range map[int]int{1000: http.StatusOK, 1001: http.StatusBadRequest} {
+			form := url.Values{"paths": make([]string, n)}
+			for i := range n {
+				form["paths"][i] = "README.md"
+			}
+			resp := do(t, http.MethodPost, in.URL+"/api/datasets/acme/tiny/paths-info/main", "", strings.NewReader(form.Encode()),
+				map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+			if got := body(t, resp); resp.StatusCode != want {
+				t.Errorf("%d paths: status %d, %s; want %d", n, resp.StatusCode, got, want)
+			}
+		}
+	})
+
 	// dataset_info and model_info with files_metadata=True ask for blobs=true
 	// and read each file's size, blob id and LFS digest from the siblings;
 	// huggingface.co gives them, and the tree gives the same values.

@@ -6,7 +6,6 @@ package server
 import (
 	"bytes"
 	"context"
-	"errors"
 	"io"
 	"net/http"
 	"strconv"
@@ -210,7 +209,7 @@ func (m *serverMetrics) declare(version string, started time.Time) {
 	m.pull.listingsStarted = set.Counter("modelregistry_pullthrough_listings_started_total",
 		"Lookups of a revision's file listing started, each for a revision the registry did not hold.").With()
 	m.pull.listings = set.Counter("modelregistry_pullthrough_listings_total",
-		"Listing lookups finished, by outcome: succeeded, not_found (the upstream does not have it, or it may not be recorded here), upstream (the upstream failed), local (the registry failed), cancelled (the server was stopping).",
+		"Listing lookups finished, by outcome: succeeded, not_found (the upstream does not have it, or it belongs in a repository created here), upstream (the upstream failed, or listed something the registry does not accept), local (the registry failed), cancelled (the server was stopping).",
 		outcome(outcomeSucceeded, outcomeNotFound, outcomeUpstream, outcomeLocal, outcomeCancelled))
 	m.pull.fetchesStarted = set.Counter("modelregistry_pullthrough_fetches_started_total",
 		"Fetches of a file's content from the upstream started. Requests for a file already being fetched join that fetch and start none.").With()
@@ -250,7 +249,7 @@ func (m *serverMetrics) declare(version string, started time.Time) {
 	m.syncChanges = set.Counter("modelregistry_sync_changes_total",
 		"Checks that added or moved a ref: a new revision mirrored, or a ref recorded at one already stored.").With()
 	m.syncFailures = set.Counter("modelregistry_sync_failures_total",
-		"Checks that failed, by outcome: upstream (unreachable, or it answered with an error), verification (content did not match its digest), not_found (the upstream does not have the repository or the followed branch), local (the registry failed).",
+		"Checks that failed, by outcome: upstream (unreachable, or it answered with an error), verification (content did not match its digest), not_found (the upstream does not have the repository or the followed branch), local (the registry failed). Of several failed refs, the gravest is counted, local first.",
 		outcome(outcomeUpstream, outcomeVerification, outcomeNotFound, outcomeLocal))
 	m.syncBytes = set.Counter("modelregistry_sync_fetched_bytes_total", "Bytes downloaded from the upstream by checks of followed repositories.").With()
 	m.followed = set.Gauge("modelregistry_followed_repositories", "Repositories on the follow list.").With()
@@ -612,22 +611,40 @@ func (w *countedWriter) ReadFrom(src io.Reader) (int64, error) {
 
 func (w *countedWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-// pullOutcome says how a pull-through job ended, for its metric. A listing
-// that the upstream does not have, or that may not be recorded here, is
-// "not found"; for a file fetch there is no such outcome, and an upstream
-// that no longer has a file it listed has failed.
+// pullOutcome says how a pull-through job ended, for its metric: its cause
+// (pullCause), as the metric's label. A listing that the upstream does not
+// have, or that belongs in a repository created here, is "not found"; for a
+// file fetch there is no such outcome, and an upstream that no longer has a
+// file it listed has failed.
 func pullOutcome(err error, listing bool) string {
-	switch {
-	case err == nil:
+	switch pullCause(err, listing) {
+	case causeNone:
 		return outcomeSucceeded
-	case errors.Is(err, errShuttingDown), errors.Is(err, context.Canceled):
+	case causeCancelled, causeStopping, causeBusy:
 		return outcomeCancelled
-	case errors.Is(err, blob.ErrMismatch):
-		return outcomeVerification
-	case listing && (errors.Is(err, mirror.ErrUpstreamNotFound) || errors.Is(err, registry.ErrInvalid) || errors.Is(err, registry.ErrLocalRepo)):
-		return outcomeNotFound
-	case mirror.FromUpstream(err):
+	case causeNotFound:
+		return outcomeNotFound // a listing's only: pullCause makes it upstream for a file
+	case causeUpstream:
 		return outcomeUpstream
+	case causeVerification:
+		if listing {
+			return outcomeUpstream // a listing has no content to verify, and no such label
+		}
+		return outcomeVerification
+	}
+	return outcomeLocal
+}
+
+// syncOutcome is the label a failed sync check is counted under in
+// modelregistry_sync_failures_total: its cause (syncCause).
+func syncOutcome(c cause) string {
+	switch c {
+	case causeNotFound:
+		return outcomeNotFound
+	case causeUpstream:
+		return outcomeUpstream
+	case causeVerification:
+		return outcomeVerification
 	}
 	return outcomeLocal
 }

@@ -509,19 +509,37 @@ func (p *puller) distrusts(etag string) bool {
 	return listed || p.distrustAll
 }
 
-// pullFailure says whose failure a pull-through job's error is, for the
-// answer to the client. Only what the upstream caused is reported as the
-// upstream's (502, with the reason). Anything else that went wrong while
-// fetching is the registry's own (its disk, its database): 500, logged in
-// full, and described to the client no further.
-func pullFailure(err error) error {
+// pullCause is the cause (classify) of the error a pull-through job ended
+// with: a listing's, or a file's. The job runs on the registry's own
+// initiative (cause.ownWork). And what "not found" means differs by what
+// was fetched. For a listing it is an answer: the upstream does not have
+// the revision, or it belongs in a repository created here, which
+// pull-through does not add to; the local "not found" then stands. For a
+// file the upstream listed, it is the upstream's failure.
+func pullCause(err error, listing bool) cause {
+	c := classify(err)
 	switch {
-	case errors.Is(err, context.Canceled), errors.Is(err, errPullBusy), errors.Is(err, errShuttingDown):
-		return err
-	case mirror.FromUpstream(err):
-		return errUpstream{err}
+	case listing && c == causeRequest && errors.Is(err, registry.ErrLocalRepo):
+		return causeNotFound
+	case !listing && c == causeNotFound:
+		return causeUpstream
 	}
-	return errInternal{err}
+	return c.ownWork()
+}
+
+// pullFailure is the error a client is answered with for a pull-through
+// job's failure, marked by its cause (pullCause): only what the upstream
+// caused is reported as the upstream's (502, with the reason), and a
+// failure of the registry's own is 500, logged in full, and described to
+// the client no further.
+func pullFailure(err error, listing bool) error {
+	switch pullCause(err, listing) {
+	case causeUpstream, causeVerification:
+		return errUpstream{err}
+	case causeLocal:
+		return errInternal{err}
+	}
+	return err
 }
 
 // resolve is Registry.Resolve with pull-through: a revision the registry
@@ -556,17 +574,15 @@ func (s *Server) resolve(ctx context.Context, repo, rev string) (registry.Commit
 		return c, err
 	}
 	stored, pullErr := s.puller.ensure(ctx, repo, rev)
-	switch {
-	case pullErr == nil:
+	switch pullCause(pullErr, true) {
+	case causeNone:
 		return s.reg.Resolve(ctx, stored, rev)
-	case errors.Is(pullErr, mirror.ErrUpstreamNotFound), errors.Is(pullErr, registry.ErrInvalid),
-		errors.Is(pullErr, registry.ErrLocalRepo):
+	case causeNotFound:
 		// Upstream does not have it either, or it belongs in a repository
 		// that was created here: the local "not found" stands.
 		return c, err
-	default:
-		return c, pullFailure(pullErr)
 	}
+	return c, pullFailure(pullErr, true)
 }
 
 // validRevision reports whether rev could name a revision: a full revision

@@ -509,7 +509,7 @@ func (s *Server) hfResolve(w http.ResponseWriter, r *http.Request, repo, rev, fi
 			default:
 				// The upstream's failure or the registry's own: pullFailure
 				// says which, and only the first is described to the client.
-				s.hfFail(w, r, pullFailure(err))
+				s.hfFail(w, r, pullFailure(err, false))
 			}
 			return
 		}

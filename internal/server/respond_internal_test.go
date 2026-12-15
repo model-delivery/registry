@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/model-delivery/registry/internal/blob"
+	"github.com/model-delivery/registry/internal/kit"
 	"github.com/model-delivery/registry/internal/mirror"
 	"github.com/model-delivery/registry/internal/registry"
 )
@@ -79,6 +80,147 @@ func TestStatusFor(t *testing.T) {
 	}
 }
 
+// upstreamFailures are errors as the mirror package returns them when an
+// upstream misbehaves: what it marks as the upstream's doing cannot be made
+// outside it, so a small hub is asked. invalid is a listing the registry
+// does not accept (a repository id that is not a name), mismatch content
+// that is not what was listed, and unreachable a hub that is not there.
+func upstreamFailures(t *testing.T) (invalid, mismatch, unreachable error) {
+	t.Helper()
+	ctx := context.Background()
+	const sha = "0123456789abcdef0123456789abcdef01234567"
+	oid, err := kit.GitBlobID(strings.NewReader("a"), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub := func(id string) string {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case strings.Contains(r.URL.Path, "/revision/"):
+				_, _ = fmt.Fprintf(w, `{"id":%q,"sha":%q}`, id, sha)
+			case strings.Contains(r.URL.Path, "/tree/"):
+				_, _ = fmt.Fprintf(w, `[{"type":"file","path":"a.txt","size":1,"oid":%q}]`, oid)
+			case strings.HasSuffix(r.URL.Path, "/refs"):
+				_, _ = fmt.Fprintf(w, `{"branches":[{"name":"main","targetCommit":%q}],"tags":[]}`, sha)
+			default:
+				_, _ = io.WriteString(w, "b") // not the "a" the listing describes
+			}
+		}))
+		t.Cleanup(srv.Close)
+		return srv.URL
+	}
+
+	_, invalid = mirror.Prepare(ctx, &mirror.Upstream{Endpoint: hub("not a repository name")}, "acme/tiny", "main")
+	if !errors.Is(invalid, registry.ErrInvalid) || !mirror.FromUpstream(invalid) {
+		t.Fatalf("invalid = %v; want an ErrInvalid the upstream caused", invalid)
+	}
+	plan, err := mirror.Prepare(ctx, &mirror.Upstream{Endpoint: hub("acme/tiny")}, "acme/tiny", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg, err := registry.Open(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reg.Close() })
+	if _, mismatch = plan.Execute(ctx, reg, 1, nil); !errors.Is(mismatch, blob.ErrMismatch) || !mirror.FromUpstream(mismatch) {
+		t.Fatalf("mismatch = %v; want a blob.ErrMismatch the upstream caused", mismatch)
+	}
+	gone := httptest.NewServer(http.NotFoundHandler())
+	gone.Close()
+	if _, unreachable = mirror.Prepare(ctx, &mirror.Upstream{Endpoint: gone.URL}, "acme/tiny", "main"); !mirror.FromUpstream(unreachable) {
+		t.Fatalf("unreachable = %v; want an upstream failure", unreachable)
+	}
+	return invalid, mismatch, unreachable
+}
+
+// Whose failure an error is is decided once (classify), and the status, the
+// pull-through metric labels and the sync metric label all follow from it.
+// Each kind of error has one row: its cause and everything derived.
+func TestEveryFailureHasOneCause(t *testing.T) {
+	t.Parallel()
+	invalid, mismatch, unreachable := upstreamFailures(t)
+	wrapped := func(err error) error { return fmt.Errorf("model.bin: %w", err) }
+	local := errors.New("write /srv/registry/tmp/stage-1: no space left on device")
+	tests := []struct {
+		name    string
+		err     error
+		cause   cause
+		status  int
+		listing string // pullOutcome for a listing
+		file    string // pullOutcome for a file fetch
+		sync    string // syncOutcome(syncCause(err))
+	}{
+		{"the registry's disk", local, causeLocal, 500, outcomeLocal, outcomeLocal, outcomeLocal},
+		{"marked as the registry's", errInternal{wrapped(registry.ErrEntryNotFound)}, causeLocal, 500, outcomeLocal, outcomeLocal, outcomeLocal},
+		{"a deadline", context.DeadlineExceeded, causeLocal, 500, outcomeLocal, outcomeLocal, outcomeLocal},
+		{"the client went away", wrapped(context.Canceled), causeCancelled, 499, outcomeCancelled, outcomeCancelled, outcomeLocal},
+		{"the server is stopping", errShuttingDown, causeStopping, 503, outcomeCancelled, outcomeCancelled, outcomeLocal},
+		{"too many fetches waiting", errPullBusy, causeBusy, 503, outcomeCancelled, outcomeCancelled, outcomeLocal},
+
+		// The request's own doing. Work the registry does by itself has no
+		// request to blame, so there they are its own failure, except a
+		// listing for a repository created here, where the local "not
+		// found" stands.
+		{"an unknown repository", wrapped(registry.ErrRepoNotFound), causeRequest, 404, outcomeLocal, outcomeLocal, outcomeLocal},
+		{"a repository created here", wrapped(registry.ErrLocalRepo), causeRequest, 409, outcomeNotFound, outcomeLocal, outcomeLocal},
+		{"a name the registry does not accept, from the request", wrapped(registry.ErrInvalid), causeRequest, 400, outcomeLocal, outcomeLocal, outcomeLocal},
+		{"an upload that does not match its digest", wrapped(blob.ErrMismatch), causeRequest, 400, outcomeLocal, outcomeLocal, outcomeLocal},
+		{"a conflict", wrapped(registry.ErrConflict), causeRequest, 409, outcomeLocal, outcomeLocal, outcomeLocal},
+		{"a size limit", errTooLarge{"too large"}, causeRequest, 413, outcomeLocal, outcomeLocal, outcomeLocal},
+
+		// The upstream's doing.
+		{"not found upstream", wrapped(mirror.ErrUpstreamNotFound), causeNotFound, 404, outcomeNotFound, outcomeUpstream, outcomeNotFound},
+		{"the upstream cannot be reached", unreachable, causeUpstream, 502, outcomeUpstream, outcomeUpstream, outcomeUpstream},
+		{"the upstream denies access", wrapped(mirror.ErrUpstreamAuth), causeUpstream, 502, outcomeUpstream, outcomeUpstream, outcomeUpstream},
+		{"the upstream redirects somewhere not followed", mirror.ErrUnsafeUpstream, causeUpstream, 502, outcomeUpstream, outcomeUpstream, outcomeUpstream},
+		{"the upstream lists a name the registry does not accept", invalid, causeUpstream, 502, outcomeUpstream, outcomeUpstream, outcomeUpstream},
+		{"the upstream sends content that is not what it listed", mismatch, causeVerification, 502, outcomeUpstream, outcomeVerification, outcomeVerification},
+		{"marked as the upstream's", errUpstream{mirror.ErrUpstreamNotFound}, causeUpstream, 502, outcomeUpstream, outcomeUpstream, outcomeUpstream},
+
+		// Several failures at once (the refs of a sync check): the gravest
+		// decides, wherever it is in the list.
+		{"the upstream's, then the registry's", errors.Join(unreachable, local), causeLocal, 500, outcomeLocal, outcomeLocal, outcomeLocal},
+		{"the registry's, then the upstream's", errors.Join(local, unreachable), causeLocal, 500, outcomeLocal, outcomeLocal, outcomeLocal},
+		{"not found, then an upstream failure", errors.Join(mirror.ErrUpstreamNotFound, unreachable), causeUpstream, 502, outcomeUpstream, outcomeUpstream, outcomeUpstream},
+		{"an upstream failure, then wrong content", errors.Join(unreachable, mismatch), causeVerification, 502, outcomeUpstream, outcomeVerification, outcomeVerification},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := classify(tc.err); got != tc.cause {
+				t.Errorf("classify = %d, want %d", got, tc.cause)
+			}
+			if status, _ := statusFor(tc.err); status != tc.status {
+				t.Errorf("status %d, want %d", status, tc.status)
+			}
+			if got := pullOutcome(tc.err, true); got != tc.listing {
+				t.Errorf("as a listing's failure, counted as %q, want %q", got, tc.listing)
+			}
+			if got := pullOutcome(tc.err, false); got != tc.file {
+				t.Errorf("as a file fetch's failure, counted as %q, want %q", got, tc.file)
+			}
+			if got := syncOutcome(syncCause(tc.err)); got != tc.sync {
+				t.Errorf("as a sync check's failure, counted as %q, want %q", got, tc.sync)
+			}
+			// What a client of a sync check is answered: the registry's
+			// own failure is a 500, anything else from the upstream a 502.
+			if tc.sync != "" && tc.cause != causeStopping {
+				want := http.StatusBadGateway
+				if tc.sync == outcomeLocal {
+					want = http.StatusInternalServerError
+				}
+				if status, _ := statusFor(syncAnswer(syncResult{err: tc.err})); status != want {
+					t.Errorf("a sync check answered %d, want %d", status, want)
+				}
+			}
+		})
+	}
+	if classify(nil) != causeNone || pullOutcome(nil, true) != outcomeSucceeded {
+		t.Error("no error is a failure")
+	}
+}
+
 // pullFailure decides what a failed fetch is reported as.
 func TestPullFailureIsTheUpstreamsOnlyWhenTheUpstreamCausedIt(t *testing.T) {
 	t.Parallel()
@@ -99,7 +241,7 @@ func TestPullFailureIsTheUpstreamsOnlyWhenTheUpstreamCausedIt(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if status, _ := statusFor(pullFailure(tc.err)); status != tc.status {
+			if status, _ := statusFor(pullFailure(tc.err, false)); status != tc.status {
 				t.Fatalf("answered %d, want %d", status, tc.status)
 			}
 		})
@@ -110,7 +252,7 @@ func TestPullFailureIsTheUpstreamsOnlyWhenTheUpstreamCausedIt(t *testing.T) {
 	s := &Server{log: slog.New(slog.NewTextHandler(logs, nil))}
 	for name, write := range map[string]func(http.ResponseWriter, *http.Request, error){"registry API": s.fail, "Hugging Face": s.hfFail} {
 		rec := httptest.NewRecorder()
-		write(rec, httptest.NewRequest(http.MethodGet, "/acme/tiny/resolve/main/model.bin", nil), pullFailure(local))
+		write(rec, httptest.NewRequest(http.MethodGet, "/acme/tiny/resolve/main/model.bin", nil), pullFailure(local, false))
 		shown := rec.Body.String() + rec.Header().Get("X-Error-Message")
 		if rec.Code != http.StatusInternalServerError || strings.Contains(shown, "/srv/registry") || strings.Contains(shown, "upstream") {
 			t.Errorf("%s: status %d, shown %q", name, rec.Code, shown)

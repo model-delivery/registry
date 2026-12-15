@@ -13,7 +13,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/model-delivery/registry/internal/blob"
 	"github.com/model-delivery/registry/internal/mirror"
 	"github.com/model-delivery/registry/internal/registry"
 )
@@ -288,9 +287,9 @@ func (y *syncer) run(key string) syncResult {
 	if errors.Is(err, registry.ErrNotFollowed) {
 		return res // taken off the list while it waited for its turn
 	}
-	cause := ""
+	failed := causeNone
 	if err != nil {
-		res.Error, cause = y.failure(key, err)
+		res.Error, failed = y.failure(key, err)
 	}
 	for _, r := range res.Refs {
 		if r.Outcome == mirror.RefTagMoved || r.Outcome == mirror.RefConflict || r.Outcome == mirror.RefHeld {
@@ -302,8 +301,8 @@ func (y *syncer) run(key string) syncResult {
 	if res.Changed {
 		m.syncChanges.Inc()
 	}
-	if cause != "" {
-		m.syncFailures.With(cause).Inc()
+	if failed != causeNone {
+		m.syncFailures.With(syncOutcome(failed)).Inc()
 	}
 	m.syncBytes.Add(res.DownloadedBytes)
 	if err := y.s.reg.RecordSync(y.ctx, key, registry.SyncRecord{At: res.CheckedAt, Changed: res.Changed, Error: res.Error}); err != nil {
@@ -361,41 +360,35 @@ func (e refError) Unwrap() error { return e.err }
 // upstream caused it, and no more than that it was the registry's own
 // failure otherwise.
 func (y *syncer) describe(err error) string {
-	if syncCause(err) == outcomeLocal {
+	if syncCause(err) == causeLocal {
 		return syncFailedLocally
 	}
 	return err.Error()
 }
 
 // failure logs a failed check and returns what is recorded against the
-// repository and the cause it is counted under. A failure of the
-// registry's own is logged in full and recorded as no more than that.
-func (y *syncer) failure(key string, err error) (msg, cause string) {
-	cause = syncCause(err)
-	if cause == outcomeLocal {
-		y.s.log.Error("sync failed", "repo", key, "error", err)
-		return syncFailedLocally, cause
+// repository and its cause. A failure of the registry's own is logged in
+// full and recorded as no more than that.
+func (y *syncer) failure(key string, err error) (msg string, c cause) {
+	c = syncCause(err)
+	y.s.log.Log(y.ctx, c.level(), "sync failed", "repo", key, "cause", syncOutcome(c), "error", err)
+	if c == causeLocal {
+		return syncFailedLocally, c
 	}
-	y.s.log.Warn("sync failed", "repo", key, "cause", cause, "error", err)
-	return err.Error(), cause
+	return err.Error(), c
 }
 
-// syncCause says what a failed check is counted as. Of several failed refs
-// the first decides.
-func syncCause(err error) string {
-	var multi interface{ Unwrap() []error }
-	if errors.As(err, &multi) && len(multi.Unwrap()) > 0 {
-		err = multi.Unwrap()[0]
+// syncCause is the cause (classify) of a failed check: the upstream's
+// (not found, a failure, wrong content), or else the registry's own. A
+// check runs on the registry's own initiative, so there is no request to
+// blame. Of several failed refs the gravest decides: one the registry
+// itself failed makes the check its own failure, whatever the others were.
+func syncCause(err error) cause {
+	switch c := classify(err); c {
+	case causeNotFound, causeUpstream, causeVerification:
+		return c
 	}
-	switch {
-	case errors.Is(err, blob.ErrMismatch):
-		return outcomeVerification
-	case errors.Is(err, mirror.ErrUpstreamNotFound):
-		return outcomeNotFound
-	case mirror.FromUpstream(err):
-		return outcomeUpstream
-	}
-	return outcomeLocal
+	return causeLocal
 }
 
 // wait stops new checks from starting and returns when every check and the
@@ -426,7 +419,7 @@ func syncAnswer(res syncResult) error {
 		return nil
 	case errors.Is(res.err, errShuttingDown), errors.Is(res.err, registry.ErrNotFollowed):
 		return res.err
-	case syncCause(res.err) == outcomeLocal:
+	case syncCause(res.err) == causeLocal:
 		return errInternal{res.err}
 	}
 	return errUpstream{res.err}

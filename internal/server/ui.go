@@ -297,9 +297,10 @@ func sessionCookie(r *http.Request, value string, lifetime time.Duration) *http.
 }
 
 func (s *Server) uiError(w http.ResponseWriter, r *http.Request, err error) {
-	status, _ := statusFor(err)
+	c := classify(err)
+	status, _ := c.status(err)
 	msg := err.Error()
-	if status == http.StatusInternalServerError {
+	if c == causeLocal {
 		s.log.Error("ui request failed", "path", r.URL.Path, "error", err)
 		msg = "Something went wrong on the server. The log has the details."
 	}

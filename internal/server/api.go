@@ -419,37 +419,35 @@ func (s *Server) mirrorAllRefs(w http.ResponseWriter, r *http.Request, up *mirro
 	emit(res.DoneEvent())
 }
 
-// upstreamFailure marks a failure to reach or read the upstream, of a kind
-// that has no status of its own (it could not be reached, it answered with
-// an error, its answer made no sense), so that a mirror request answers it
-// as pull-through does: 502 with the reason. An error that already has a
-// status (not found upstream, access denied, a bad name in the request)
-// keeps it, and a failure that is not the upstream's stays the registry's
-// own.
+// upstreamFailure marks a failure the upstream caused (classify), so that a
+// mirror request answers it as pull-through does: 502, with the reason,
+// introduced as the upstream's. "Not found" upstream stays a 404, and
+// everything else keeps the status its cause gives it.
 func upstreamFailure(err error) error {
-	if status, _ := statusFor(err); status == http.StatusInternalServerError && mirror.FromUpstream(err) {
-		return errUpstream{err}
+	switch classify(err) {
+	case causeUpstream, causeVerification:
+		if !errors.As(err, new(errUpstream)) {
+			return errUpstream{err}
+		}
 	}
 	return err
 }
 
 // mirrorFailure logs why a mirror failed and returns what its client is
-// told, by the rule every other answer follows: a failure of the
+// told, by the rule every other answer follows (classify): a failure of the
 // registry's own (its disk, its database) is logged in full and described
 // no further, and anything else (the upstream's doing, or the request's)
 // is passed on with its reason.
 func (s *Server) mirrorFailure(repo, sha string, err error) string {
-	status, _ := statusFor(err)
-	switch {
-	case mirror.FromUpstream(err) && status == http.StatusInternalServerError:
-		// The upstream's doing, of a kind with no status of its own: a
-		// dropped connection, an error answer.
-		s.log.Warn("mirror failed", "repo", repo, "sha", sha, "error", err)
-		return "mirror failed: " + err.Error()
-	case status == http.StatusInternalServerError:
+	switch classify(err) {
+	case causeLocal:
 		s.log.Error("mirror failed", "repo", repo, "sha", sha, "error", err)
 		return mirrorFailedLocally
+	case causeUpstream, causeVerification:
+		s.log.Warn("mirror failed", "repo", repo, "sha", sha, "error", err)
+		return "mirror failed: " + err.Error()
 	}
+	// The request's doing, or a request given up on: still worth a warning.
 	s.log.Warn("mirror failed", "repo", repo, "sha", sha, "error", err)
 	return err.Error()
 }
@@ -533,7 +531,7 @@ func (s *Server) apiVerify(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.log.Warn("verify did not finish", "checked", res.Blobs, "error", err)
 		msg := "the check did not finish: " + err.Error()
-		if status, _ := statusFor(err); status == http.StatusInternalServerError {
+		if classify(err) == causeLocal {
 			msg = "the check did not finish; the server's log has the reason"
 		}
 		emit(map[string]any{"event": verifyError, "error": msg})

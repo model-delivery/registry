@@ -4,9 +4,9 @@
 package server
 
 import (
-	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"path"
 	"strconv"
@@ -214,19 +214,16 @@ func (s *Server) abortStream(r *http.Request, job *pullJob[struct{}], c registry
 			cause = errors.New("the fetch finished, and this response had not been sent the bytes while they could be read")
 		}
 	}
-	level, reason := s.log.Error, "the registry could not finish fetching the file"
-	switch {
-	case errors.Is(cause, errShuttingDown), errors.Is(cause, context.Canceled):
-		level, reason = s.log.Warn, "the registry is shutting down"
-	case isUpstreams(cause):
-		level, reason = s.log.Warn, "the upstream's content could not be fetched or did not match its digest"
+	whose := pullCause(cause, false)
+	level, reason := whose.level(), "the registry could not finish fetching the file"
+	switch whose {
+	case causeCancelled, causeStopping:
+		// Logged as a warning, as before: a response was cut off.
+		level, reason = slog.LevelWarn, "the registry is shutting down"
+	case causeUpstream, causeVerification:
+		reason = "the upstream's content could not be fetched or did not match its digest"
 	}
-	level("aborted a download that was being sent while the file was fetched: "+reason,
+	s.log.Log(r.Context(), level, "aborted a download that was being sent while the file was fetched: "+reason,
 		"repo", c.Key(), "sha", c.SHA, "path", f.Path, "sent", sent, "size", f.Size, "url", r.URL.Path, "error", cause)
 	panic(http.ErrAbortHandler)
-}
-
-// isUpstreams reports whether a fetch's failure was the upstream's doing.
-func isUpstreams(err error) bool {
-	return errors.As(pullFailure(err), new(errUpstream))
 }

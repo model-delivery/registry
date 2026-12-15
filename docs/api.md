@@ -55,7 +55,7 @@ export T=md_your_token
 | `409` | The request conflicts with what is recorded: a tag that already names another revision, a branch name that is a tag, a token name that is taken, a commit onto a branch whose revision still has files that were never fetched (see `pending` below), or following a repository that was not created from an upstream. Nothing is changed. |
 | `413` | A file larger than `REGISTRY_MAX_BLOB_BYTES`. |
 | `500` | The registry itself failed, for example its disk or database. The body says only `internal error`; the server's log has the reason. |
-| `502` | The upstream hub is at fault: it cannot be reached, it answered with an error or with something that is not a hub's answer, it denies access, or it redirects somewhere the registry does not follow. Mirroring answers this, and so does looking up a revision with pull-through on. The body says which. |
+| `502` | The upstream hub is at fault: it cannot be reached, it answered with an error or with something that is not a hub's answer (a listing with a name or path the registry does not accept among them), it denies access, or it redirects somewhere the registry does not follow. Mirroring answers this, and so does looking up a revision with pull-through on. The body says which. |
 | `503` | The registry is fetching as much from the upstream as it will at once, or is shutting down. `Retry-After` says when to try again. |
 
 Two of these changed in v0.3.1. A failure of the registry's own while it

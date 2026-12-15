@@ -636,21 +636,129 @@ type errInternal struct{ err error }
 func (e errInternal) Error() string { return e.err.Error() }
 func (e errInternal) Unwrap() error { return e.err }
 
+// cause is whose failure an error is. classify decides it, once, and the
+// rest follows from it: the status a client is answered with (statusFor),
+// how much it is told (failure), the level it is logged at (level), and how
+// a metric counts it (pullOutcome, syncOutcome).
+type cause int
+
+// The causes, in order of how much an operator needs to hear of them: of
+// several failures joined together, the one latest in this list decides.
+const (
+	causeNone      cause = iota
+	causeCancelled       // the client went away
+	causeStopping        // the server is shutting down
+	causeBusy            // too many fetches are waiting already
+	// causeRequest is the request's own doing: a name that is not allowed,
+	// something the registry does not hold, a conflict with what it holds,
+	// a size limit. requestStatus says which.
+	causeRequest
+	causeNotFound     // the upstream does not have what was asked for
+	causeUpstream     // the upstream failed: unreachable, an error answer, an answer that is not a hub's, an address not followed
+	causeVerification // the upstream sent content that did not match its digest or size
+	causeLocal        // the registry's own: its disk, its database, or anything not known
+)
+
+// classify says whose failure err is. Only what mirror.FromUpstream vouches
+// for (or what is marked errUpstream) is the upstream's; anything it does
+// not recognise is the registry's own. Of several errors joined together
+// the gravest decides, so a failure of the registry's own is never hidden
+// behind an upstream's.
+func classify(err error) cause {
+	if err == nil {
+		return causeNone
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		worst := causeNone
+		for _, e := range joined.Unwrap() {
+			worst = max(worst, classify(e))
+		}
+		if worst == causeNone {
+			worst = causeLocal // a join of nothing is not a success
+		}
+		return worst
+	}
+	switch {
+	case errors.As(err, new(errInternal)):
+		return causeLocal
+	case errors.As(err, new(errUpstream)):
+		if errors.Is(err, blob.ErrMismatch) {
+			return causeVerification
+		}
+		return causeUpstream
+	case errors.Is(err, context.Canceled):
+		return causeCancelled
+	case errors.Is(err, errShuttingDown):
+		return causeStopping
+	case errors.Is(err, errPullBusy):
+		return causeBusy
+	case mirror.FromUpstream(err):
+		switch {
+		case errors.Is(err, mirror.ErrUpstreamNotFound):
+			return causeNotFound
+		case errors.Is(err, blob.ErrMismatch):
+			return causeVerification
+		}
+		return causeUpstream
+	}
+	if status, _ := requestStatus(err); status != 0 {
+		return causeRequest
+	}
+	return causeLocal
+}
+
+// ownWork is c for work the registry does on its own initiative (a
+// pull-through job, a sync check) rather than as a request asked: there a
+// failure that would be the request's is the registry's own.
+func (c cause) ownWork() cause {
+	if c == causeRequest {
+		return causeLocal
+	}
+	return c
+}
+
+// level is the level a failure of this cause is logged at.
+func (c cause) level() slog.Level {
+	switch c {
+	case causeLocal:
+		return slog.LevelError
+	case causeNone, causeCancelled, causeStopping, causeBusy, causeRequest:
+		return slog.LevelInfo
+	}
+	return slog.LevelWarn
+}
+
 // statusFor maps an error to its HTTP status and, where Hugging Face
 // clients look for one in X-Error-Code, its error code.
 func statusFor(err error) (int, string) {
-	if errors.As(err, new(errInternal)) {
-		return http.StatusInternalServerError, ""
-	}
-	if errors.As(err, new(errUpstream)) {
+	return classify(err).status(err)
+}
+
+// status is the HTTP status, and the error code if it has one, of err,
+// whose cause is c.
+func (c cause) status(err error) (int, string) {
+	switch c {
+	case causeCancelled:
+		return statusClientClosedRequest, ""
+	case causeStopping, causeBusy:
+		return http.StatusServiceUnavailable, ""
+	case causeRequest:
+		return requestStatus(err)
+	case causeNotFound:
+		return http.StatusNotFound, ""
+	case causeUpstream, causeVerification:
 		return http.StatusBadGateway, ""
 	}
+	return http.StatusInternalServerError, ""
+}
+
+// requestStatus is the status of a failure that is the request's own, and
+// 0 for an error that is not one of those.
+func requestStatus(err error) (int, string) {
 	if errors.As(err, new(errTooLarge)) {
 		return http.StatusRequestEntityTooLarge, ""
 	}
 	switch {
-	case errors.Is(err, errPullBusy), errors.Is(err, errShuttingDown):
-		return http.StatusServiceUnavailable, ""
 	case errors.Is(err, registry.ErrRepoNotFound):
 		return http.StatusNotFound, hfCodeRepoNotFound
 	case errors.Is(err, registry.ErrRevisionNotFound):
@@ -665,14 +773,8 @@ func statusFor(err error) (int, string) {
 		return http.StatusBadRequest, ""
 	case errors.Is(err, registry.ErrConflict):
 		return http.StatusConflict, ""
-	case errors.Is(err, mirror.ErrUpstreamNotFound):
-		return http.StatusNotFound, ""
-	case errors.Is(err, mirror.ErrUpstreamAuth), errors.Is(err, mirror.ErrUnsafeUpstream):
-		return http.StatusBadGateway, ""
-	case errors.Is(err, context.Canceled):
-		return statusClientClosedRequest, ""
 	}
-	return http.StatusInternalServerError, ""
+	return 0, ""
 }
 
 // failure decides what a client is told about err: the status, the error
@@ -680,13 +782,14 @@ func statusFor(err error) (int, string) {
 // logged in full here and its message replaced, so that no path, query or
 // driver error reaches a client.
 func (s *Server) failure(w http.ResponseWriter, r *http.Request, err error) (status int, code, msg string) {
-	status, code = statusFor(err)
+	c := classify(err)
+	status, code = c.status(err)
 	msg = err.Error()
-	if status == http.StatusInternalServerError {
+	if c == causeLocal {
 		s.log.Error("request failed", "method", r.Method, "path", r.URL.Path, "error", err)
 		msg = internalErrorMessage
 	}
-	if errors.Is(err, errPullBusy) || errors.Is(err, errShuttingDown) {
+	if c == causeBusy || c == causeStopping {
 		w.Header().Set("Retry-After", strconv.Itoa(int(retryAfterBusy.Seconds())))
 	}
 	return status, code, msg

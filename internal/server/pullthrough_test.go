@@ -5,7 +5,9 @@ package server_test
 
 import (
 	"context"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -53,6 +55,32 @@ func newCountingHub(t *testing.T, cfg server.Config) *countingHub {
 		})
 	})
 	return h
+}
+
+// An upstream whose listing names a path the registry does not accept has
+// failed: that is a 502 with the reason, as for a mirror, and not a "not
+// found" as if it had no such repository.
+func TestPullThroughAnswersAnUnacceptableListingAsTheUpstreamsFailure(t *testing.T) {
+	t.Parallel()
+	const sha = "0123456789abcdef0123456789abcdef01234567"
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "/revision/"):
+			_, _ = io.WriteString(w, `{"id":"acme/tiny","sha":"`+sha+`"}`)
+		case strings.Contains(r.URL.Path, "/tree/"):
+			_, _ = io.WriteString(w, `[{"type":"file","path":"../escape","size":1,"oid":"`+sha+`"}]`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(hub.Close)
+	local := regtest.Start(t, server.Config{AnonymousRead: true, Upstream: hub.URL, PullThrough: true})
+	for _, path := range []string{"/api/models/acme/tiny/revision/main", "/api/v1/repos/acme/tiny/revisions/main"} {
+		resp := do(t, http.MethodGet, local.URL+path, "", nil, nil)
+		if msg := body(t, resp); resp.StatusCode != http.StatusBadGateway || !strings.Contains(msg, "could not fetch from upstream") {
+			t.Errorf("%s: status %d, %s; want 502 naming the upstream", path, resp.StatusCode, msg)
+		}
+	}
 }
 
 // Each kind of request a client might make first has to trigger the fetch.

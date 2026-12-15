@@ -130,6 +130,7 @@ func TestRouteClass(t *testing.T) {
 func TestPullOutcome(t *testing.T) {
 	t.Parallel()
 	wrapped := func(err error) error { return fmt.Errorf("model.bin: %w", err) }
+	invalid, mismatch, _ := upstreamFailures(t)
 	cases := []struct {
 		name    string
 		err     error
@@ -139,7 +140,7 @@ func TestPullOutcome(t *testing.T) {
 		{"no error", nil, false, outcomeSucceeded},
 		{"the server stopped", errShuttingDown, false, outcomeCancelled},
 		{"a cancelled context", wrapped(context.Canceled), false, outcomeCancelled},
-		{"content that does not match its digest", wrapped(blob.ErrMismatch), false, outcomeVerification},
+		{"content that does not match its digest", mismatch, false, outcomeVerification},
 		{"a file the upstream no longer has", wrapped(mirror.ErrUpstreamNotFound), false, outcomeUpstream},
 		{"the upstream denies access", wrapped(mirror.ErrUpstreamAuth), false, outcomeUpstream},
 		{"a redirect that is not followed", wrapped(mirror.ErrUnsafeUpstream), false, outcomeUpstream},
@@ -149,7 +150,8 @@ func TestPullOutcome(t *testing.T) {
 		{"a listing recorded", nil, true, outcomeSucceeded},
 		{"a repository the upstream does not have", wrapped(mirror.ErrUpstreamNotFound), true, outcomeNotFound},
 		{"a repository that was created here", wrapped(registry.ErrLocalRepo), true, outcomeNotFound},
-		{"a name the registry does not accept", wrapped(registry.ErrInvalid), true, outcomeNotFound},
+		// The upstream's failure, not an answer that it lacks the revision.
+		{"a listing the registry does not accept", invalid, true, outcomeUpstream},
 		{"the upstream denies access to a listing", wrapped(mirror.ErrUpstreamAuth), true, outcomeUpstream},
 		{"the database, for a listing", errors.New("database is locked"), true, outcomeLocal},
 		{"the server stopped, for a listing", errShuttingDown, true, outcomeCancelled},

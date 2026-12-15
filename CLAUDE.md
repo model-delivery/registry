@@ -197,10 +197,16 @@ are exercised), `task build`, `task docker`.
   registry's own (its disk, its database) is `500`, logged in full, and
   described to the client no further. A failure the upstream caused is
   `502` with the reason, for mirror and pull-through alike; only what
-  `mirror.FromUpstream` vouches for is reported that way. An error value
-  is answered through `Server.fail` (registry API) or `Server.hfFail`
-  (Hugging Face routes), which apply this; `writeError` and `hfError` are
-  for fixed messages only.
+  `mirror.FromUpstream` vouches for is reported that way. `classify`
+  (`internal/server/server.go`) decides it, once, as a `cause`; the status,
+  the log level, the metric labels and a sync's report all derive from
+  that. `pullCause` and `syncCause` adapt it for work the registry does on
+  its own initiative. Code that answers, logs or counts a failure uses
+  these, never rules of its own; `TestEveryFailureHasOneCause` is where a
+  new kind of error joins. An
+  error value is answered through `Server.fail` (registry API) or
+  `Server.hfFail` (Hugging Face routes), which apply this; `writeError` and
+  `hfError` are for fixed messages only.
 - **Work that outlives a request runs on the server's lifetime**, never on
   `context.Background()`. Pull-through jobs do (`puller.ctx`), and so do
   syncs and their schedule (`syncer.ctx`); `Server.Shutdown` cancels and

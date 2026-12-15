@@ -1140,7 +1140,7 @@ not what it holds, and it does not grow with the number of models.
 | `modelregistry_download_redirects_total` | counter | | `GET` requests answered with a redirect to the object store (`--s3-redirect`). They are hits too. |
 | `modelregistry_download_bytes_total` | counter | `source` | File content the registry itself sent: `store` from storage, `fetch` from a pull-through fetch still in flight. Redirected downloads send none. |
 | `modelregistry_pullthrough_listings_started_total` | counter | | Lookups of a revision's file listing upstream, started. |
-| `modelregistry_pullthrough_listings_total` | counter | `outcome` | Listing lookups finished: `succeeded`, `not_found` (the upstream does not have it, or it may not be recorded here), `upstream` (the upstream failed), `local` (the registry failed), `cancelled` (the server was stopping). |
+| `modelregistry_pullthrough_listings_total` | counter | `outcome` | Listing lookups finished: `succeeded`, `not_found` (the upstream does not have it, or it belongs in a repository created here), `upstream` (the upstream failed, or listed something the registry does not accept), `local` (the registry failed), `cancelled` (the server was stopping). |
 | `modelregistry_pullthrough_fetches_started_total` | counter | | File fetches started. Requests for a file already being fetched join that fetch and start none. |
 | `modelregistry_pullthrough_fetches_total` | counter | `outcome` | File fetches finished: `succeeded`, `upstream` (unreachable, an error answer, a file it no longer has), `verification` (the content did not match its digest or size), `local` (the registry failed, for example a full disk), `cancelled` (the server was stopping). |
 | `modelregistry_pullthrough_fetched_bytes_total` | counter | | Bytes downloaded from the upstream by fetches that succeeded. |
@@ -1158,7 +1158,7 @@ not what it holds, and it does not grow with the number of models.
 | `modelregistry_mirror_fetched_bytes_total` | counter | | Bytes downloaded from the upstream by mirrors that succeeded. |
 | `modelregistry_sync_checks_total` | counter | | Checks of a followed repository that finished, scheduled and asked for, whatever came of them. A check cut short by the server stopping is not counted. |
 | `modelregistry_sync_changes_total` | counter | | Checks that added or moved a ref. |
-| `modelregistry_sync_failures_total` | counter | `outcome` | Checks that failed: `upstream` (unreachable, or an error answer), `verification` (content did not match its digest), `not_found` (the upstream does not have the repository or the followed branch), `local` (the registry failed). |
+| `modelregistry_sync_failures_total` | counter | `outcome` | Checks that failed: `upstream` (unreachable, or an error answer), `verification` (content did not match its digest), `not_found` (the upstream does not have the repository or the followed branch), `local` (the registry failed). When several refs failed, the gravest is counted: `local`, then `verification`, then `upstream`, then `not_found`. |
 | `modelregistry_sync_fetched_bytes_total` | counter | | Bytes downloaded from the upstream by checks. |
 | `modelregistry_followed_repositories` | gauge | | Repositories on the follow list. |
 | `modelregistry_sync_oldest_success_age_seconds` | gauge | | Seconds since the followed repository that has gone longest without a successful check last had one (or was followed, if it never has); `0` when none is followed. |

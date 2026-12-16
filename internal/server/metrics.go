@@ -444,7 +444,7 @@ func routeClass(r *http.Request) string {
 		return routeUpload
 	case strings.HasPrefix(path, "/api/v1/"):
 		switch strings.TrimPrefix(path, "/api/v1/") {
-		case "mirror", "verify", "backups/snapshot", "backup/snapshot":
+		case "mirror", "mirror/rebind", "verify", "backups/snapshot", "backup/snapshot":
 			return routeTask
 		}
 		// Syncing one repository now lasts as long as the sync.

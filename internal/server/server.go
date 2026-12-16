@@ -208,7 +208,11 @@ func New(reg *registry.Registry, cfg Config) *Server {
 	handle("POST /api/v1/sync", api(registry.RoleWrite, s.apiSyncAll))
 	handle("HEAD /api/v1/blobs/{sha256}", api(registry.RoleWrite, s.apiStatBlob))
 	handle("PUT /api/v1/blobs/{sha256}", api(registry.RoleWrite, s.apiPutBlob))
-	handle("POST /api/v1/mirror", api(registry.RoleWrite, s.apiMirror))
+	handle("POST /api/v1/mirror", api(registry.RoleWrite, s.apiMirror(false)))
+	// Admin: it changes which upstream a repository's branches, tags and
+	// listings come from from then on, every sync included, which the
+	// write role, that can mirror and push, cannot do.
+	handle("POST /api/v1/mirror/rebind", api(registry.RoleAdmin, s.apiMirror(true)))
 	handle("GET /api/v1/stats", api(registry.RoleRead, s.apiStats))
 	// Admin: it names the configured upstreams, which can be internal
 	// hosts, and how each is failing, which is the operator's business.

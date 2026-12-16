@@ -295,7 +295,17 @@ type mirrorRequest struct {
 // reason of the registry's own. The reason is in the server's log.
 const mirrorFailedLocally = "mirror failed: the registry could not store the revision; the server log has the reason"
 
-func (s *Server) apiMirror(w http.ResponseWriter, r *http.Request) {
+// apiMirror answers POST /api/v1/mirror, and with rebind POST
+// /api/v1/mirror/rebind: the same request, for which a repository the
+// registry holds is asked of the upstreams in order, as one it does not
+// hold is, and bound to the one that answers.
+func (s *Server) apiMirror(rebind bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		s.mirror(w, r, rebind)
+	}
+}
+
+func (s *Server) mirror(w http.ResponseWriter, r *http.Request, rebind bool) {
 	var req mirrorRequest
 	if !s.decodeBody(w, r, &req) {
 		return
@@ -313,6 +323,9 @@ func (s *Server) apiMirror(w http.ResponseWriter, r *http.Request) {
 	// A token the request supplies stands in for the first upstream's own,
 	// and goes to that upstream only; the others are asked with theirs.
 	up := s.upstreams
+	if rebind {
+		up = up.Rebinding()
+	}
 	if req.UpstreamToken != "" {
 		up = up.WithFirstToken(req.UpstreamToken)
 	}

@@ -17,20 +17,16 @@ import (
 
 // mirrorAllRefs mirrors every branch and tag of the repository with key
 // key, prints how each ref went, and with follow then follows them all. It
-// fails when any ref failed, after reporting every one.
-func (c *command) mirrorAllRefs(key, upstreamToken string, follow bool) error {
-	e := c.e
-	done, err := c.client().MirrorAllRefs(e.ctx, key, upstreamToken, func(ev client.MirrorEvent) {
-		if c.jsonOut {
-			return
-		}
-		switch ev.Event {
-		case client.EventStart:
-			fmt.Fprintf(e.stderr, "Mirroring %s at revision %s: %d files, %s\n", shown(ev.Repo, ev.RepoType), ev.SHA, ev.Files, kit.HumanBytes(ev.Bytes))
-		case client.EventFile:
-			c.progress(ev.Status, ev.Size, ev.Path)
-		}
-	})
+// fails when any ref failed, after reporting every one. With rebind the
+// repository is moved to the upstream that answers (Client.MirrorRebind).
+func (c *command) mirrorAllRefs(key, upstreamToken string, follow, rebind bool) error {
+	var done client.MirrorEvent
+	var err error
+	if rebind {
+		done, err = c.client().MirrorRebind(c.e.ctx, key, "", upstreamToken, true, c.mirrorProgress)
+	} else {
+		done, err = c.client().MirrorAllRefs(c.e.ctx, key, upstreamToken, c.mirrorProgress)
+	}
 	if err != nil {
 		return err
 	}
@@ -40,7 +36,7 @@ func (c *command) mirrorAllRefs(key, upstreamToken string, follow bool) error {
 		}
 	} else {
 		c.printRefs(done.Refs)
-		fmt.Fprintf(e.stdout, "Mirrored %s: %s; %s downloaded, %s already stored\n", shown(done.Repo, done.RepoType),
+		fmt.Fprintf(c.e.stdout, "Mirrored %s: %s; %s downloaded, %s already stored\n", shown(done.Repo, done.RepoType),
 			refCounts(done.Refs), kit.HumanBytes(done.DownloadedBytes), kit.HumanBytes(done.ReusedBytes))
 	}
 	if err := refsFailed(done.Refs); err != nil {

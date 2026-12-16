@@ -355,6 +355,7 @@ func cmdMirror(e *env, args []string) error {
 	upToken := c.String("upstream-token", "", "token for the upstream hub, for private or gated repositories (env MODELCTL_UPSTREAM_TOKEN, then HF_TOKEN)")
 	allRefs := c.Bool("all-refs", false, "mirror every branch and tag the upstream has, instead of one revision")
 	follow := c.Bool("follow", false, "then keep the repository up to date with the upstream: the --revision branch, or every branch and tag with --all-refs")
+	rebind := c.Bool("rebind", false, "ask the upstreams in order, even for a repository that comes from one of them, and from now on take its branches and tags from the one that answers (admin token)")
 	typeFlag := c.repoTypeFlag()
 	pos, err := c.parse(args, 1, 1)
 	if err != nil {
@@ -374,19 +375,14 @@ func cmdMirror(e *env, args []string) error {
 	}
 	upstreamToken := e.option(*upToken, "", "MODELCTL_UPSTREAM_TOKEN", "HF_TOKEN")
 	if *allRefs {
-		return c.mirrorAllRefs(key, upstreamToken, *follow)
+		return c.mirrorAllRefs(key, upstreamToken, *follow, *rebind)
 	}
-	done, err := c.client().Mirror(e.ctx, key, *revision, upstreamToken, func(ev client.MirrorEvent) {
-		if c.jsonOut {
-			return
-		}
-		switch ev.Event {
-		case client.EventStart:
-			fmt.Fprintf(e.stderr, "Mirroring %s at revision %s: %d files, %s\n", shown(ev.Repo, ev.RepoType), ev.SHA, ev.Files, kit.HumanBytes(ev.Bytes))
-		case client.EventFile:
-			c.progress(ev.Status, ev.Size, ev.Path)
-		}
-	})
+	var done client.MirrorEvent
+	if *rebind {
+		done, err = c.client().MirrorRebind(e.ctx, key, *revision, upstreamToken, false, c.mirrorProgress)
+	} else {
+		done, err = c.client().Mirror(e.ctx, key, *revision, upstreamToken, c.mirrorProgress)
+	}
 	if err != nil {
 		return err
 	}
@@ -403,6 +399,20 @@ func cmdMirror(e *env, args []string) error {
 		return c.startFollowing(key, client.FollowOptions{Branch: *revision})
 	}
 	return nil
+}
+
+// mirrorProgress prints what a mirror is doing as it does it: each revision
+// it starts and each file. Nothing is printed with --json.
+func (c *command) mirrorProgress(ev client.MirrorEvent) {
+	if c.jsonOut {
+		return
+	}
+	switch ev.Event {
+	case client.EventStart:
+		fmt.Fprintf(c.e.stderr, "Mirroring %s at revision %s: %d files, %s\n", shown(ev.Repo, ev.RepoType), ev.SHA, ev.Files, kit.HumanBytes(ev.Bytes))
+	case client.EventFile:
+		c.progress(ev.Status, ev.Size, ev.Path)
+	}
 }
 
 // progress prints one file's line while a mirror, push or pull runs: what

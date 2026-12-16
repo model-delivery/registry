@@ -152,6 +152,9 @@ type Upstreams struct {
 	// reg, when set, is where the repositories asked about are looked up,
 	// for the upstream each is bound to (route.go).
 	reg *registry.Registry
+	// rebind asks a held repository's names of the upstreams in order, and
+	// binds it to the one that answers (Rebinding).
+	rebind bool
 }
 
 // member is one upstream of the list.

@@ -153,6 +153,8 @@ func TestJSONOutputIsTheRegistrysDocument(t *testing.T) {
 	}{
 		{[]string{"mirror", "acme/tiny"}, "POST /api/v1/mirror", mirrorDoneDoc, mirrorStartLine + "\n" + mirrorDoneDoc + "\n", nil},
 		{[]string{"mirror", "acme/tiny", "--all-refs"}, "POST /api/v1/mirror", refsDoneDoc, mirrorStartLine + "\n" + refsDoneDoc + "\n", nil},
+		{[]string{"mirror", "acme/tiny", "--rebind"}, "POST /api/v1/mirror/rebind", mirrorDoneDoc, mirrorStartLine + "\n" + mirrorDoneDoc + "\n", nil},
+		{[]string{"mirror", "acme/tiny", "--all-refs", "--rebind"}, "POST /api/v1/mirror/rebind", refsDoneDoc, mirrorStartLine + "\n" + refsDoneDoc + "\n", nil},
 		{[]string{"push", pushDir, "acme/tiny"}, "POST /api/v1/repos/acme/tiny/commits", commitDoc, "",
 			map[string]answer{"HEAD /api/v1/blobs/" + emptyObjectSHA256: {}}},
 		{[]string{"inspect", "acme/tiny", "--revision", "main"}, "GET /api/v1/repos/acme/tiny/revisions/main",

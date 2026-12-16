@@ -375,7 +375,10 @@ sets `repos.upstream`. One whose upstream is no longer configured is
 bound again by the next mirror or sync an upstream answers
 (`Registry.Rebind`, which changes the field only from the value that was
 read, so that it happens once), and `Options.Rebound` is told, for the
-server's log. Pull-through never changes `repos.upstream`. With one
+server's log. `Upstreams.Rebinding` is the list for a mirror that moves a
+repository on purpose (`POST /api/v1/mirror/rebind`, admin): its names
+list is every upstream in order, and it binds the repository to whichever
+answered. Pull-through never changes `repos.upstream`. With one
 upstream configured nothing is bound again this way: the field is written,
 as it always was, when a revision is recorded.
 

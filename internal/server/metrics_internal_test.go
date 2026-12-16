@@ -54,6 +54,7 @@ func TestRouteClass(t *testing.T) {
 		{http.MethodGet, "/api/v1/nothing-here", routeAPI},
 
 		{http.MethodPost, "/api/v1/mirror", routeTask},
+		{http.MethodPost, "/api/v1/mirror/rebind", routeTask},
 		{http.MethodPost, "/api/v1/verify", routeTask},
 		{http.MethodPost, "/api/v1/repos/acme/tiny/sync", routeTask},
 		{http.MethodPost, "/api/v1/datasets/acme/tiny/sync", routeTask},

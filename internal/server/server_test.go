@@ -303,6 +303,11 @@ func TestAccessControl(t *testing.T) {
 		{"open: read token commit", open, http.MethodPost, "/api/v1/repos/acme/x/commits", read, `{}`, 403},
 		{"open: anonymous mirror", open, http.MethodPost, "/api/v1/mirror", none, `{"repo":"a/b"}`, 401},
 		{"open: read token mirror", open, http.MethodPost, "/api/v1/mirror", read, `{"repo":"a/b"}`, 403},
+		// Moving a repository to another upstream outlasts the request:
+		// every later sync follows it. Admins only.
+		{"open: anonymous rebind", open, http.MethodPost, "/api/v1/mirror/rebind", none, `{"repo":"a/b"}`, 401},
+		{"open: write token rebind", open, http.MethodPost, "/api/v1/mirror/rebind", write, `{"repo":"a/b"}`, 403},
+		{"private: write token rebind", private, http.MethodPost, "/api/v1/mirror/rebind", write, `{"repo":"a/b"}`, 403},
 
 		// Destructive and administrative operations need an admin token.
 		{"open: anonymous delete", open, http.MethodDelete, "/api/v1/repos/acme/tiny", none, "", 401},

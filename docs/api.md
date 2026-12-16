@@ -330,6 +330,20 @@ A revision mirrored by name (without `all_refs`) is likewise recorded as
 the kind of ref it is upstream: mirroring a tag creates a tag. Up to
 v0.4.1 it became a branch.
 
+### Moving a repository to another upstream
+
+`POST /api/v1/mirror/rebind` (admin)
+
+The same request and answer as `POST /api/v1/mirror`, with one
+difference: a repository the registry holds from an upstream is asked of
+the upstreams in order, as one it does not hold is, and from then on it
+comes from the one that answered (see
+[several upstreams](operations.md#when-upstreams-disagree)). Without
+this, its own upstream alone is asked. A repository created here, or one
+the registry does not hold, is mirrored as by `POST /api/v1/mirror`. The
+server logs the move at `INFO`. It needs an admin token because it
+changes what every later sync of the repository asks.
+
 ## Keeping mirrors up to date
 
 A repository created by mirroring or pull-through can be *followed*: the

@@ -842,6 +842,21 @@ cannot be told from here. So:
   between, and the address is updated, as it always was, when a revision
   is recorded.
 
+**Moving a repository to another upstream** is done on purpose, with an
+admin token:
+
+```bash
+modelctl mirror acme/tiny --rebind              # or --all-refs --rebind
+```
+
+That asks the upstreams in order, as for a name the registry does not
+hold, mirrors from the first that has the revision, and from then on the
+repository comes from that one. The server logs it, as above. Use it when
+a repository has really moved, or to take it from one hub to another while
+the first is down for good. It needs an admin token because it changes
+what every later sync asks. On a repository created here it is a plain
+mirror.
+
 Two things that v0.6.1 did are gone on purpose: a later upstream, asked
 while an earlier one was down, no longer adds branches and tags to a
 repository that came from the earlier one; and an earlier upstream,
@@ -876,7 +891,8 @@ forth until one of them gives up.
 - It does not ask another upstream for the names of a repository it
   holds, even while that repository's own upstream is down.
 - It does not move a repository to another upstream by itself, except
-  one whose upstream is no longer configured.
+  one whose upstream is no longer configured. `modelctl mirror --rebind`
+  does it on purpose.
 - It does not move to another upstream in the middle of a file already
   being sent to a client.
 - It does not spread load: the first upstream that answers takes every

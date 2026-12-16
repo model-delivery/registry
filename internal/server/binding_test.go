@@ -411,3 +411,72 @@ func TestOneUpstreamBehavesAsItAlwaysHas(t *testing.T) {
 		t.Fatalf("a rebinding was logged with one upstream:\n%s", logs.String())
 	}
 }
+
+// Moving a repository to another upstream on purpose: POST
+// /api/v1/mirror/rebind (modelctl mirror --rebind) asks the upstreams in
+// order, as for a name the registry does not hold, and binds the repository
+// to the one that answers. It needs an admin token; a plain mirror of the
+// same repository still asks only its own upstream.
+func TestRebindMovesARepositoryToTheUpstreamThatAnswers(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	first, second := newSwitchHub(t), newSwitchHub(t)
+	fromFirst := push(t, first.inst, "acme/tiny", with("config.json", `{"from":"first"}`), client.PushOptions{})
+	fromSecond := push(t, second.inst, "acme/tiny", with("config.json", `{"from":"second"}`), client.PushOptions{})
+	logs := &regtest.LogBuffer{}
+	local := several(t, server.Config{Logger: slog.New(slog.NewTextHandler(logs, nil))},
+		server.UpstreamConfig{URL: first.url}, server.UpstreamConfig{URL: second.url})
+	mirrorMain(t, local, "acme/tiny")
+	mustFollow(t, local, "acme/tiny", `{"branch":"main"}`)
+	first.set("down")
+
+	var apiErr *client.APIError
+	if _, err := client.New(local.URL, local.Write).MirrorRebind(ctx, "acme/tiny", "main", "", false, nil); !errors.As(err, &apiErr) || apiErr.Status != http.StatusForbidden {
+		t.Fatalf("rebind with a write token: %v, want 403", err)
+	}
+	if _, err := client.New(local.URL, local.Write).Mirror(ctx, "acme/tiny", "main", "", nil); !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadGateway {
+		t.Fatalf("plain mirror with its upstream down: %v, want 502", err)
+	}
+	admin := client.New(local.URL, local.Admin)
+	if _, err := admin.MirrorRebind(ctx, "acme/tiny", "main", "", false, nil); err != nil {
+		t.Fatalf("rebind: %v", err)
+	}
+	if got := mainOf(t, local, "acme/tiny"); got != fromSecond.SHA {
+		t.Fatalf("main = %s, want the second upstream's %s", got, fromSecond.SHA)
+	}
+	if repo, err := local.Reg.GetRepo(ctx, "acme/tiny"); err != nil || repo.Upstream != second.url {
+		t.Fatalf("upstream %q, %v; want %s", repo.Upstream, err, second.url)
+	}
+	if !strings.Contains(logs.String(), "from="+first.url) || !strings.Contains(logs.String(), "to="+second.url) {
+		t.Fatalf("the move is not logged:\n%s", logs.String())
+	}
+
+	// It now comes from the second: with the first back, a sync asks only
+	// the second.
+	first.set("")
+	asked := asksOf(first)
+	if status, doc := syncNow(t, local, "acme/tiny"); status != http.StatusOK || doc.outcome("main") != "unchanged" {
+		t.Fatalf("sync: %d %+v", status, doc)
+	}
+	if asksOf(first) != asked {
+		t.Fatal("the first upstream was asked about a repository rebound to the second")
+	}
+	if d, err := admin.Repo(ctx, "acme/tiny"); err != nil || d.UpstreamPosition != 2 || d.Binding != client.BindingBound {
+		t.Fatalf("binding %d %q (%v), want upstream 2", d.UpstreamPosition, d.Binding, err)
+	}
+
+	// And back, with every ref: the first answers, being first in order.
+	done, err := admin.MirrorRebind(ctx, "acme/tiny", "", "", true, nil)
+	if err != nil {
+		t.Fatalf("rebind of every ref: %v", err)
+	}
+	if got := mainOf(t, local, "acme/tiny"); got != fromFirst.SHA {
+		t.Fatalf("main = %s after %+v, want the first upstream's %s", got, done.Refs, fromFirst.SHA)
+	}
+	if repo, err := local.Reg.GetRepo(ctx, "acme/tiny"); err != nil || repo.Upstream != first.url {
+		t.Fatalf("upstream %q, %v; want %s", repo.Upstream, err, first.url)
+	}
+	if n := strings.Count(logs.String(), "now comes from another upstream"); n != 2 {
+		t.Fatalf("logged %d moves, want 2:\n%s", n, logs.String())
+	}
+}

@@ -637,9 +637,9 @@ type RefResult struct {
 	Detail string `json:"detail"`
 }
 
-// mirrorRequest is the body of a mirror request for the repository with
-// key repo.
-func mirrorRequest(repo, revision, upstreamToken string, allRefs bool) (request, error) {
+// mirrorRequest is a mirror request for the repository with key repo, to
+// the route at path.
+func mirrorRequest(path, repo, revision, upstreamToken string, allRefs bool) (request, error) {
 	body := map[string]any{"repo": repo, "upstream_token": upstreamToken}
 	if allRefs {
 		body["all_refs"] = true
@@ -651,7 +651,7 @@ func mirrorRequest(repo, revision, upstreamToken string, allRefs bool) (request,
 		// always was; a registry too old for datasets refuses the field.
 		body["repo"], body["type"] = name, string(Dataset)
 	}
-	return jsonRequest(http.MethodPost, "/api/v1/mirror", body)
+	return jsonRequest(http.MethodPost, path, body)
 }
 
 // mirrorCut is what a mirror is told when its stream stops early.
@@ -664,7 +664,7 @@ var mirrorCut = cutShort{
 // reports progress as it happens. repo is a key (RepoKey), so a dataset is
 // "datasets/namespace/name". It returns the final "done" event.
 func (c *Client) Mirror(ctx context.Context, repo, revision, upstreamToken string, progress func(MirrorEvent)) (MirrorEvent, error) {
-	req, err := mirrorRequest(repo, revision, upstreamToken, false)
+	req, err := mirrorRequest("/api/v1/mirror", repo, revision, upstreamToken, false)
 	if err != nil {
 		return MirrorEvent{}, err
 	}
@@ -677,7 +677,22 @@ func (c *Client) Mirror(ctx context.Context, repo, revision, upstreamToken strin
 // the final "done" event, whose Refs says how each ref went; a ref that
 // failed is reported there, not as the error.
 func (c *Client) MirrorAllRefs(ctx context.Context, repo, upstreamToken string, progress func(MirrorEvent)) (MirrorEvent, error) {
-	req, err := mirrorRequest(repo, "", upstreamToken, true)
+	req, err := mirrorRequest("/api/v1/mirror", repo, "", upstreamToken, true)
+	if err != nil {
+		return MirrorEvent{}, err
+	}
+	return stream(ctx, c, req, mirrorCut, progress)
+}
+
+// MirrorRebind is Mirror, or MirrorAllRefs with allRefs, that also moves a
+// repository the registry holds to another upstream: its names are asked
+// of the upstreams in order, and it is bound to the one that answers. It
+// needs an admin token, and a registry of v0.6.1 or older answers 404.
+func (c *Client) MirrorRebind(ctx context.Context, repo, revision, upstreamToken string, allRefs bool, progress func(MirrorEvent)) (MirrorEvent, error) {
+	if allRefs {
+		revision = ""
+	}
+	req, err := mirrorRequest("/api/v1/mirror/rebind", repo, revision, upstreamToken, allRefs)
 	if err != nil {
 		return MirrorEvent{}, err
 	}

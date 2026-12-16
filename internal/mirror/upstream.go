@@ -86,6 +86,11 @@ func (b blamedBody) Read(p []byte) (int, error) {
 type Upstream struct {
 	Endpoint string
 	Token    string
+	// Scope, when not empty, is the repositories this upstream is asked
+	// about, as patterns over their keys (MatchAny): it is asked about
+	// those and nothing else, and they are asked of the upstreams whose
+	// scope matches them and of no other. See Upstreams.
+	Scope []string
 	// Client overrides the HTTP client. The default refuses to connect to
 	// local and private addresses other than the configured endpoint's; a
 	// client supplied here does its own dialling, so that check is then

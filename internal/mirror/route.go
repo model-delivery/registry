@@ -43,6 +43,15 @@ import (
 // when its upstream field names an address that is no longer configured.
 // The next mirror or sync that an upstream answers binds such a repository
 // to that upstream (bind), when there are several to choose from.
+//
+// Scopes come first, for names and files alike (eligible): an upstream with
+// a scope is asked only about the repositories its scope matches, and a
+// repository a scope matches is asked only of the upstreams whose scope
+// matches it. A repository bound to an upstream whose scope no longer
+// matches it is a contradiction the operator has to settle: until it is
+// moved (a mirror with Rebinding) nothing about its names changes, as when
+// its upstream is down, and its files may come from the upstreams it is in
+// the scope of.
 
 // route is which upstreams may be asked about one repository, in the order
 // they are asked.
@@ -55,8 +64,11 @@ type route struct {
 	// owner is the upstream the repository is bound to; its pos is 0 when
 	// it is not bound.
 	owner member
-	names []member
-	files []member
+	// outOfScope is set when the repository is bound to an upstream whose
+	// scope does not match it.
+	outOfScope bool
+	names      []member
+	files      []member
 }
 
 // WithRegistry is the list reading, for each repository it is asked about,
@@ -101,17 +113,51 @@ func (s *Upstreams) route(ctx context.Context, reg *registry.Registry, key strin
 // routeOf is the route of the repository with key key, held or not, whose
 // upstream field is recorded.
 func (s *Upstreams) routeOf(key string, held bool, recorded string) route {
-	rt := route{key: key, held: held, recorded: recorded, names: s.members, files: s.members}
+	eligible := s.eligible(key)
+	rt := route{key: key, held: held, recorded: recorded, names: eligible, files: eligible}
 	if !held {
 		return rt
 	}
 	if pos := s.Position(recorded); pos != 0 {
 		rt.owner = s.members[pos-1]
-		if !s.rebind {
+		rt.outOfScope = !contains(eligible, pos)
+		switch {
+		case s.rebind:
+		case rt.outOfScope:
+			rt.names = nil
+		default:
 			rt.names = []member{rt.owner}
 		}
 	}
 	return rt
+}
+
+// contains reports whether the member at pos is in list.
+func contains(list []member, pos int) bool {
+	for _, m := range list {
+		if m.pos == pos {
+			return true
+		}
+	}
+	return false
+}
+
+// unasked is the error for a route with no upstream to ask, for its names
+// (names) or for a file: the repository is bound to an upstream whose scope
+// does not match it, or no configured upstream's scope matches it.
+func (s *Upstreams) unasked(rt route) error {
+	if rt.outOfScope && !s.rebind {
+		return rt.outOfScopeError()
+	}
+	return blame(fmt.Errorf("%w: no configured upstream's scope covers %s", ErrUpstreamNotFound, rt.key))
+}
+
+// outOfScopeError is the error for a repository bound to an upstream whose
+// scope does not match it: an OwnerError, as when that upstream is down.
+func (rt route) outOfScopeError() error {
+	return &OwnerError{Repo: rt.key, Position: rt.owner.pos, name: rt.owner.name(), Err: blame(fmt.Errorf(
+		"the scope of %s does not cover %s, which comes from it; move it to an upstream whose scope does with modelctl mirror --rebind, or change the scope",
+		rt.owner.name(), rt.key))}
 }
 
 // BindingState says where the names of a repository the registry holds
@@ -126,6 +172,10 @@ const (
 	// configured, so it is asked of the upstreams in order, and the next
 	// mirror or sync that one answers binds it to that one.
 	BindingUnconfigured BindingState = "unconfigured"
+	// BindingOutOfScope: the upstream it came from is configured, and its
+	// scope does not match it, so nothing is asked about its names until
+	// it is moved with a rebinding mirror.
+	BindingOutOfScope BindingState = "out_of_scope"
 )
 
 // Binding is the binding of the repository with key key whose upstream
@@ -137,28 +187,30 @@ func (s *Upstreams) Binding(key, recorded string) (int, BindingState) {
 		return 0, ""
 	}
 	rt := s.routeOf(key, true, recorded)
-	if rt.owner.pos == 0 {
+	switch {
+	case rt.owner.pos == 0:
 		return 0, BindingUnconfigured
+	case rt.outOfScope:
+		return rt.owner.pos, BindingOutOfScope
 	}
 	return rt.owner.pos, BindingBound
 }
 
 // mayName reports whether the upstream at pos may answer for the names of
 // the repository.
-func (rt route) mayName(pos int) bool {
-	for _, m := range rt.names {
-		if m.pos == pos {
-			return true
-		}
-	}
-	return false
-}
+func (rt route) mayName(pos int) bool { return contains(rt.names, pos) }
 
 // notTheOwner is the error for a listing an upstream gave under the name of
 // a repository that is bound to another: an upstream that answers a request
 // for one name with another, after a rename, does not answer for a
 // repository that comes from elsewhere.
 func (rt route) notTheOwner(from member) error {
+	switch {
+	case rt.outOfScope:
+		return rt.outOfScopeError()
+	case rt.owner.pos == 0:
+		return blame(fmt.Errorf("%w: %s answered for %s, which its scope does not cover", ErrUpstreamNotFound, from.name(), rt.key))
+	}
 	return blame(fmt.Errorf("%w: %s answered for %s, which comes from %s; only that upstream is asked for its branches, tags and listings",
 		ErrUpstreamNotFound, from.name(), rt.key, rt.owner.name()))
 }

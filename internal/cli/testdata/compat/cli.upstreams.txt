@@ -9,5 +9,7 @@ upstreams[].last_failure_cause string
 upstreams[].last_failure_reason string
 upstreams[].last_success string
 upstreams[].position number
+upstreams[].scope array
+upstreams[].scope[] string
 upstreams[].token boolean
 upstreams[].url string

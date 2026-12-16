@@ -61,7 +61,7 @@ func TestUpstreamSettings(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			e := &env{getenv: func(k string) string { return tc.env[k] }}
-			got, err := upstreamSettings(e, tc.value)
+			got, err := upstreamSettings(e, tc.value, nil)
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("got %+v, %v; want an error mentioning %q", got, err, tc.wantErr)
@@ -80,6 +80,94 @@ func TestUpstreamSettings(t *testing.T) {
 				t.Fatalf("got %+v, %v; want %+v", got, err, tc.want)
 			}
 		})
+	}
+}
+
+// How the upstreams' scopes are read: REGISTRY_UPSTREAM_SCOPE and
+// REGISTRY_UPSTREAM_SCOPE_<n>, numbered as the tokens are and as strict, or
+// the --upstream-scope flags, which replace them all.
+func TestUpstreamScopeSettings(t *testing.T) {
+	t.Parallel()
+	const two = "https://a.example,https://b.example"
+	tests := []struct {
+		name    string
+		env     map[string]string
+		flags   []string
+		want    [][]string // each upstream's scope
+		wantErr string
+	}{
+		{name: "none", want: [][]string{nil, nil}},
+		{name: "the first's and the second's from the environment",
+			env:  map[string]string{"REGISTRY_UPSTREAM_SCOPE": "public/*", "REGISTRY_UPSTREAM_SCOPE_2": " acme/*, datasets/acme/* "},
+			want: [][]string{{"public/*"}, {"acme/*", "datasets/acme/*"}}},
+		{name: "by flag", flags: []string{"2=acme/*,datasets/acme/*"}, want: [][]string{nil, {"acme/*", "datasets/acme/*"}}},
+		{name: "a flag replaces the environment",
+			env:   map[string]string{"REGISTRY_UPSTREAM_SCOPE_2": "other/*"},
+			flags: []string{"1=acme/*"}, want: [][]string{{"acme/*"}, nil}},
+		{name: "two upstreams claiming the same pattern", flags: []string{"1=acme/*", "2=acme/*"}, want: [][]string{{"acme/*"}, {"acme/*"}}},
+		{name: "a scope for an upstream that is not configured", env: map[string]string{"REGISTRY_UPSTREAM_SCOPE_3": "acme/*"},
+			wantErr: "REGISTRY_UPSTREAM_SCOPE_3 names upstream 3"},
+		{name: "a second name for the first scope", env: map[string]string{"REGISTRY_UPSTREAM_SCOPE_1": "acme/*"},
+			wantErr: "REGISTRY_UPSTREAM_SCOPE_1 is set"},
+		{name: "a flag for an upstream that is not configured", flags: []string{"3=acme/*"}, wantErr: "--upstream-scope names upstream 3"},
+		{name: "a flag without a place", flags: []string{"acme/*"}, wantErr: "--upstream-scope \"acme/*\""},
+		{name: "one upstream twice", flags: []string{"2=acme/*", "2=other/*"}, wantErr: "upstream 2 is given a scope twice"},
+		{name: "no pattern", flags: []string{"2= , "}, wantErr: "has no pattern"},
+		{name: "a pattern that cannot match a repository", env: map[string]string{"REGISTRY_UPSTREAM_SCOPE_2": "acme"},
+			wantErr: "cannot match any repository"},
+		{name: "a pattern that is not a glob", flags: []string{"2=acme/["}, wantErr: "not a valid pattern"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := &env{getenv: func(k string) string { return tc.env[k] }}
+			got, err := upstreamSettings(e, two, tc.flags)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) || !errors.As(err, new(usageError)) {
+					t.Fatalf("got %+v, %v; want a usage error mentioning %q", got, err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil || len(got) != 2 {
+				t.Fatalf("got %+v, %v", got, err)
+			}
+			for i, u := range got {
+				if !reflect.DeepEqual(u.Scope, tc.want[i]) {
+					t.Errorf("upstream %d: scope %q, want %q", i+1, u.Scope, tc.want[i])
+				}
+			}
+		})
+	}
+}
+
+// A scope that names no configured upstream stops the server before it
+// starts, by variable and by flag; a valid one is logged with its upstream.
+func TestServeChecksTheUpstreamScopes(t *testing.T) {
+	t.Parallel()
+	base := map[string]string{
+		"REGISTRY_ADMIN_TOKEN": "md_admin_token_for_the_scopes_test",
+		"REGISTRY_UPSTREAM":    "https://a.example,https://b.example",
+	}
+	refused := map[string]string{"REGISTRY_UPSTREAM_SCOPE_3": "acme/*"}
+	for k, v := range base {
+		refused[k] = v
+	}
+	if code, errOut := serveOnce(t, refused); code != 2 || !strings.Contains(errOut, "REGISTRY_UPSTREAM_SCOPE_3") {
+		t.Fatalf("exit code %d, want 2 naming the variable:\n%s", code, errOut)
+	}
+	if code, errOut := serveOnce(t, base, "--upstream-scope", "3=acme/*"); code != 2 || !strings.Contains(errOut, "--upstream-scope") {
+		t.Fatalf("exit code %d, want 2 naming the flag:\n%s", code, errOut)
+	}
+
+	logs, addr, stop := regtest.RunServe(t, Run, t.TempDir(), base, "--upstream-scope", "2=acme/*,datasets/acme/*")
+	if addr == "" {
+		t.Fatalf("serve did not start:\n%s", logs)
+	}
+	if code := stop(); code != 0 {
+		t.Fatalf("exit code %d", code)
+	}
+	if !strings.Contains(logs.String(), "position=2 url=https://b.example token=false scope=acme/*,datasets/acme/*") {
+		t.Fatalf("the scope is not logged with its upstream:\n%s", logs.String())
 	}
 }
 
@@ -143,7 +231,7 @@ func TestUpstreamsCommand(t *testing.T) {
 		t.Fatalf("code %d: %s", code, errOut)
 	}
 	lines := strings.Split(strings.TrimSpace(out), "\n")
-	if len(lines) != 3 || !strings.HasPrefix(lines[1], "1 ") || !strings.Contains(lines[1], gone) || !strings.Contains(lines[1], "yes") ||
+	if len(lines) != 3 || strings.Contains(lines[0], "SCOPE") || !strings.HasPrefix(lines[1], "1 ") || !strings.Contains(lines[1], gone) || !strings.Contains(lines[1], "yes") ||
 		!strings.HasPrefix(lines[2], "2 ") || !strings.Contains(lines[2], "https://second.example") || !strings.Contains(lines[2], "closed") {
 		t.Fatalf("output:\n%s", out)
 	}
@@ -157,6 +245,18 @@ func TestUpstreamsCommand(t *testing.T) {
 		t.Fatalf("--json: code %d, %s", code, out)
 	}
 
+	// With a scope, a SCOPE column, and "the rest" for an upstream without.
+	scopedIn := regtest.Start(t, server.Config{Upstreams: []server.UpstreamConfig{
+		{URL: "https://first.example"}, {URL: "https://second.example", Scope: []string{"acme/*", "datasets/acme/*"}},
+	}})
+	sf := &fixture{url: scopedIn.URL, admin: scopedIn.Admin, reg: scopedIn.Reg, data: scopedIn.Data}
+	code, out, errOut = sf.run(t, sf.admin, "upstreams")
+	lines = strings.Split(strings.TrimSpace(out), "\n")
+	if code != 0 || len(lines) != 3 || !strings.Contains(lines[0], "SCOPE") || !strings.Contains(lines[1], "the rest") ||
+		!strings.Contains(lines[2], "acme/*,datasets/acme/*") {
+		t.Fatalf("with a scope: code %d\n%s%s", code, out, errOut)
+	}
+
 	// Not for a token without the admin role.
 	read, err := in.Reg.CreateToken(context.Background(), "reader", "read")
 	if err != nil {
@@ -167,8 +267,9 @@ func TestUpstreamsCommand(t *testing.T) {
 	}
 }
 
-// A branch held because a later upstream answered is counted and
-// explained, like the other refs that were left as they were.
+// A ref held because the upstream its repository comes from could not be
+// asked is counted and explained, like the other refs that were left as
+// they were.
 func TestHeldRefsAreReported(t *testing.T) {
 	t.Parallel()
 	refs := []client.RefResult{

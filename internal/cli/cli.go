@@ -17,6 +17,7 @@ import (
 	"io"
 	"os"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -616,6 +617,8 @@ func boundTo(position int, binding string) string {
 		return fmt.Sprintf("upstream %d, and no other", position)
 	case client.BindingUnconfigured:
 		return "the upstreams in order: the one it came from is no longer configured, and the next mirror or sync binds it to the one that answers"
+	case client.BindingOutOfScope:
+		return fmt.Sprintf("none: upstream %d, which it comes from, no longer has it in its scope; move it with modelctl mirror --rebind", position)
 	}
 	return ""
 }
@@ -679,8 +682,14 @@ func cmdUpstreams(e *env, args []string) error {
 	if c.jsonOut {
 		return c.printJSON(list.Raw)
 	}
+	// The scope column is shown only when an upstream has a scope.
+	scoped := slices.ContainsFunc(list.Upstreams, func(u client.UpstreamStatus) bool { return len(u.Scope) > 0 })
 	tw := c.table()
-	fmt.Fprintln(tw, "#\tUPSTREAM\tTOKEN\tBREAKER\tLAST SUCCESS\tLAST FAILURE")
+	if scoped {
+		fmt.Fprintln(tw, "#\tUPSTREAM\tSCOPE\tTOKEN\tBREAKER\tLAST SUCCESS\tLAST FAILURE")
+	} else {
+		fmt.Fprintln(tw, "#\tUPSTREAM\tTOKEN\tBREAKER\tLAST SUCCESS\tLAST FAILURE")
+	}
 	for _, u := range list.Upstreams {
 		token := "no"
 		if u.Token {
@@ -690,7 +699,15 @@ func cmdUpstreams(e *env, args []string) error {
 		if !u.LastFailure.IsZero() {
 			failure = fmt.Sprintf("%s: %s (%s)", when(u.LastFailure), printable(u.LastFailureReason), u.LastFailureCause)
 		}
-		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s\n", u.Position, u.URL, token, strings.ReplaceAll(u.Breaker, "_", "-"), when(u.LastSuccess), failure)
+		address := u.URL
+		if scoped {
+			scope := "the rest"
+			if len(u.Scope) > 0 {
+				scope = printable(strings.Join(u.Scope, ","))
+			}
+			address += "\t" + scope
+		}
+		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s\n", u.Position, address, token, strings.ReplaceAll(u.Breaker, "_", "-"), when(u.LastSuccess), failure)
 	}
 	return tw.Flush()
 }

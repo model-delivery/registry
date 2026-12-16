@@ -152,6 +152,8 @@ type Upstreams struct {
 	// reg, when set, is where the repositories asked about are looked up,
 	// for the upstream each is bound to (route.go).
 	reg *registry.Registry
+	// scoped is set when any upstream has a scope (eligible).
+	scoped bool
 	// rebind asks a held repository's names of the upstreams in order, and
 	// binds it to the one that answers (Rebinding).
 	rebind bool
@@ -193,6 +195,10 @@ func NewUpstreams(list []*Upstream, now func() time.Time, observe Observer) (*Up
 			return nil, fmt.Errorf("upstream %d is upstream %d again (%s)", i+1, first, Redacted(up.endpoint()))
 		}
 		seen[up.endpoint()] = i + 1
+		if err := checkScope(up.Scope); err != nil {
+			return nil, fmt.Errorf("the scope of upstream %d: %w", i+1, err)
+		}
+		s.scoped = s.scoped || len(up.Scope) > 0
 		s.members = append(s.members, member{pos: i + 1, up: up, h: &health{state: BreakerClosed}})
 	}
 	return s, nil
@@ -253,7 +259,10 @@ type Status struct {
 	// URL is its address, with any password in it masked.
 	URL string `json:"url"`
 	// Token says whether a token is configured for it.
-	Token   bool         `json:"token"`
+	Token bool `json:"token"`
+	// Scope is its scope: the patterns of the repositories it is asked
+	// about; absent when it has none.
+	Scope   []string     `json:"scope,omitempty"`
 	Breaker BreakerState `json:"breaker"`
 	// LastSuccess is when it last answered, with what was asked for or with
 	// "not found"; zero if it has not since the server started.
@@ -271,7 +280,7 @@ func (s *Upstreams) Status() []Status {
 	out := make([]Status, len(s.members))
 	for i, m := range s.members {
 		m.h.mu.Lock()
-		out[i] = Status{Position: m.pos, URL: Redacted(m.up.endpoint()), Token: m.up.Token != "",
+		out[i] = Status{Position: m.pos, URL: Redacted(m.up.endpoint()), Token: m.up.Token != "", Scope: m.up.Scope,
 			Breaker: m.h.effective(now), LastSuccess: m.h.lastSuccess,
 			LastFailure: m.h.lastFailure, LastFailureCause: m.h.lastCause, LastFailureReason: m.h.lastReason}
 		m.h.mu.Unlock()
@@ -512,6 +521,11 @@ type stopRule func(err error) bool
 //
 // With one upstream configured, its error is returned as it is.
 func (s *Upstreams) try(ctx context.Context, order []member, what string, stop stopRule, attempt func(m member) error) (member, error) {
+	if len(order) == 0 {
+		// The routes' callers say why there is none (Upstreams.unasked);
+		// this is a backstop.
+		return member{}, blame(fmt.Errorf("%w: no upstream may be asked for %s", ErrUpstreamNotFound, what))
+	}
 	var attempts []Attempt
 	for _, m := range order {
 		ok, probe := m.h.allow(s.now(), s.breaker)

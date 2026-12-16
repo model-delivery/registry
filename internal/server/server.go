@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -97,11 +98,13 @@ type Config struct {
 	Logger  *slog.Logger
 }
 
-// UpstreamConfig is one upstream: its address, and the token sent to that
-// address and nowhere else.
+// UpstreamConfig is one upstream: its address, the token sent to that
+// address and nowhere else, and its scope (mirror.Upstream.Scope): the
+// patterns of the repositories it is asked about, or none.
 type UpstreamConfig struct {
 	URL   string
 	Token string
+	Scope []string
 }
 
 // Server is the registry's HTTP handler, together with the work it does on
@@ -152,6 +155,7 @@ func New(reg *registry.Registry, cfg Config) *Server {
 	s := &Server{reg: reg, cfg: cfg, log: cfg.Logger, stop: stop, uploadKey: newUploadKey()}
 	s.m.declare(cfg.Version, s.now())
 	s.upstreams = s.newUpstreams()
+	s.warnOutOfScope(lifetime)
 	// Pull-through fetches and syncs take turns at the same upstream slots,
 	// so that together they never ask more of the upstream than the limits.
 	slots := newUpstreamSlots()
@@ -450,7 +454,7 @@ func splitPath(escaped string) ([]string, bool) {
 func (s *Server) newUpstreams() *mirror.Upstreams {
 	list := make([]*mirror.Upstream, len(s.cfg.Upstreams))
 	for i, u := range s.cfg.Upstreams {
-		list[i] = &mirror.Upstream{Endpoint: u.URL, Token: u.Token, Client: s.cfg.UpstreamClient, Log: s.log}
+		list[i] = &mirror.Upstream{Endpoint: u.URL, Token: u.Token, Scope: u.Scope, Client: s.cfg.UpstreamClient, Log: s.log}
 	}
 	set, err := mirror.NewUpstreams(list, s.now, &s.m.upstream)
 	if err != nil {
@@ -460,6 +464,38 @@ func (s *Server) newUpstreams() *mirror.Upstreams {
 	// Each repository the registry holds from an upstream is asked of that
 	// upstream for its names (mirror's route.go), as the registry records it.
 	return set.WithRegistry(s.reg)
+}
+
+// outOfScopeShown is how many repositories the start-up warning about
+// scopes names; it says how many more there are.
+const outOfScopeShown = 5
+
+// warnOutOfScope logs, once at start, the repositories that come from an
+// upstream whose scope does not match them. Nothing about their names
+// changes until each is moved with modelctl mirror --rebind or the scope is
+// changed; the registry starts all the same, so that it goes on serving
+// what it holds.
+func (s *Server) warnOutOfScope(ctx context.Context) {
+	if !slices.ContainsFunc(s.cfg.Upstreams, func(u UpstreamConfig) bool { return len(u.Scope) > 0 }) {
+		return
+	}
+	repos, err := s.reg.ListRepos(ctx)
+	if err != nil {
+		s.log.Error("could not check the repositories against the upstreams' scopes", "err", err)
+		return
+	}
+	var names []string
+	for _, r := range repos {
+		if _, state := s.upstreams.Binding(r.Key(), r.Upstream); state == mirror.BindingOutOfScope {
+			names = append(names, r.Key())
+		}
+	}
+	if len(names) == 0 {
+		return
+	}
+	shown := names[:min(len(names), outOfScopeShown)]
+	s.log.Warn("repositories come from an upstream whose scope does not cover them; nothing is asked about their branches, tags or listings until each is moved with modelctl mirror --rebind, or the scope is changed",
+		"count", len(names), "repos", strings.Join(shown, ","), "more", len(names)-len(shown))
 }
 
 // rebound logs that a mirror or a sync bound a repository to another

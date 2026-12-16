@@ -674,9 +674,10 @@ REGISTRY_UPSTREAM=https://huggingface.co,https://models.example.com
 Every operation that goes upstream (`modelctl mirror`, with or without
 `--all-refs` and with a branch, tag or revision id; pull-through listings
 and file fetches; and the checks of followed repositories) asks them in
-that order, for models and datasets alike, with one exception: a
+that order, for models and datasets alike, with two exceptions: a
 repository the registry already holds is asked of its own upstream only
-(below). When Hugging Face cannot be reached, the registry carries on from
+(below), and an upstream with a [scope](#scopes) is asked only about the
+repositories its scope covers. When Hugging Face cannot be reached, the registry carries on from
 the second; when that one is another Model Delivery registry, the two back
 each other up. A single address, with no comma, means exactly what it
 always has, and with one upstream nothing in this section changes how the
@@ -702,6 +703,9 @@ hub can still answer for its name: listed first, as soon as someone
 creates the name there; listed second, while the private hub is down.
 What you can do:
 
+- Give the private hub a [scope](#scopes) that covers its namespaces.
+  Those names are then asked of it alone, held or not, and the public hub
+  is never asked about them.
 - Mirror private repositories explicitly, with `modelctl mirror`, while
   the private hub is up, and keep their namespaces out of pull-through with
   `REGISTRY_PULL_THROUGH_ALLOW`.
@@ -864,6 +868,48 @@ once back, no longer takes over a repository recorded from a later one.
 
 Tags never move, whichever upstream answers.
 
+### Scopes
+
+An upstream can be given a scope: the repositories it is asked about, in
+the patterns of `REGISTRY_PULL_THROUGH_ALLOW`. For a private hub listed
+beside a public one:
+
+```bash
+REGISTRY_UPSTREAM=https://huggingface.co,https://models.example.com
+REGISTRY_UPSTREAM_SCOPE_2=acme/*,datasets/acme/*
+# or: modelctl serve --upstream-scope 2=acme/*,datasets/acme/*
+```
+
+- **An upstream with a scope is asked only about what its scope
+  matches.** Here the private hub is never asked about `meta-llama/...`.
+- **A repository a scope matches is asked only of the upstreams whose
+  scope matches it.** Here `acme/secret` is asked of the private hub
+  alone, whether the registry holds it or not, and whether the private
+  hub is up or not. Without the scope, the public hub would answer for a
+  name the registry does not hold yet, as described above.
+- **Unscoped upstreams are asked about everything no scope matches,** in
+  order, as before.
+
+Scopes apply to names and to file content alike. Two upstreams may claim
+the same pattern: the repositories it matches are then asked of both, in
+order. A pattern is matched over the whole key, so `acme/*` names models
+and `datasets/acme/*` datasets. A pattern that cannot match any
+repository (one with no slash, or three parts that do not start with
+`datasets`) stops the server at start, and so does a scope for a place
+the list does not have, or `REGISTRY_UPSTREAM_SCOPE_1` (the first
+upstream's is `REGISTRY_UPSTREAM_SCOPE`). With one upstream, a scope
+limits what it is asked about, and anything else is not found.
+
+**A repository its own upstream's scope no longer covers** (after the
+scope was changed) is left as it is: the server starts and logs a warning
+naming up to five such repositories and how many there are, and nothing
+about their branches, tags and listings changes until each is moved, as
+if its upstream were down. A sync of one fails and reports its refs as
+`held`, with an error that says to move it; `modelctl inspect` shows
+`Names from: none`, and `modelctl follow list` shows `out of scope`. Move
+it with `modelctl mirror --rebind`, which asks the upstreams whose scope
+covers it, or change the scope back.
+
 ### Chaining registries
 
 Two registries can each list the other ahead of Hugging Face, or a site
@@ -881,9 +927,9 @@ A has. That is for repositories B does not hold yet: one B holds keeps
 taking its branches, tags and listings from the upstream it came from,
 while its files can come from either. Every copy is verified against the
 digests in the listing, so a registry in the chain cannot hand on bytes
-other than the ones the listing names. Avoid a cycle in which each registry asks only the other
-and nothing else: a revision neither holds is then looked for back and
-forth until one of them gives up.
+other than the ones the listing names. Avoid a cycle in which each
+registry asks only the other and nothing else: a revision neither holds
+is then looked for back and forth until one of them gives up.
 
 ### What it does not do
 
@@ -895,6 +941,8 @@ forth until one of them gives up.
   does it on purpose.
 - It does not move to another upstream in the middle of a file already
   being sent to a client.
+- It does not apply a scope to what the registry already holds: a
+  repository is served from here whatever the scopes say.
 - It does not spread load: the first upstream that answers takes every
   request, and the others are asked only when it does not have what is
   asked for, or fails.
@@ -905,8 +953,9 @@ forth until one of them gives up.
 ### Seeing how they are doing
 
 `modelctl upstreams` (the `admin` role; `GET /api/v1/upstreams`) lists the
-upstreams in order, each with whether it has a token, its breaker, and
-when it last answered and last failed, with the cause:
+upstreams in order, each with its scope when any upstream has one,
+whether it has a token, its breaker, and when it last answered and last
+failed, with the cause:
 
 ```text
 #  UPSTREAM                    TOKEN  BREAKER  LAST SUCCESS      LAST FAILURE
@@ -914,10 +963,13 @@ when it last answered and last failed, with the cause:
 2  https://models.example.com  no     closed   2026-11-20 09:41  -
 ```
 
+With a scope, a `SCOPE` column follows the address, and an upstream
+without one shows `the rest`.
+
 `modelctl inspect` shows which upstream a repository's names are asked
 of (`Names from:`), and `modelctl follow list` shows each followed
-repository's upstream by its place in the list, or `not configured`; the
-API has the same as `upstream_position` and `binding`.
+repository's upstream by its place in the list, `not configured`, or
+`out of scope`; the API has the same as `upstream_position` and `binding`.
 
 With several upstreams the metrics count each by its place in the list
 (the `upstream` metrics, under [Monitoring](#monitoring)), and the

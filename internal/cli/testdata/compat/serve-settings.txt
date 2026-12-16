@@ -28,6 +28,8 @@ env REGISTRY_S3_SECRET_KEY
 env REGISTRY_STORAGE
 env REGISTRY_SYNC_INTERVAL
 env REGISTRY_UPSTREAM
+env REGISTRY_UPSTREAM_SCOPE
+env REGISTRY_UPSTREAM_SCOPE_2
 env REGISTRY_UPSTREAM_TOKEN
 env REGISTRY_UPSTREAM_TOKEN_2
 env REGISTRY_UPSTREAM_TOKEN_3
@@ -51,3 +53,4 @@ flag --s3-region
 flag --storage
 flag --sync-interval
 flag --upstream
+flag --upstream-scope

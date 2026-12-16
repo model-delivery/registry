@@ -223,6 +223,9 @@ func PrepareFrom(ctx context.Context, set *Upstreams, repo, revision string) (*P
 	if err != nil {
 		return nil, err
 	}
+	if len(rt.names) == 0 {
+		return nil, set.unasked(rt)
+	}
 	plan, err := set.prepare(ctx, rt.names, repo, revision)
 	return plan, set.explain(rt, err)
 }
@@ -432,6 +435,9 @@ func (p *Plan) ExecuteWith(ctx context.Context, reg *registry.Registry, opt Opti
 	if err := p.set.bind(ctx, reg, rt, p.from, opt.Rebound); err != nil {
 		return Result{}, err
 	}
+	if len(rt.files) == 0 {
+		return Result{}, p.set.unasked(rt)
+	}
 	order := startAt(rt.files, p.from.pos)
 	name, typ := eventRepo(repo)
 	progress(Event{Event: EventStart, Repo: name, RepoType: typ, SHA: sha, Files: len(p.Entries), Bytes: p.Bytes()})
@@ -596,6 +602,9 @@ func FetchFileFrom(ctx context.Context, set *Upstreams, reg *registry.Registry, 
 	rt, err := set.route(ctx, reg, c.Key())
 	if err != nil {
 		return false, err
+	}
+	if len(rt.files) == 0 {
+		return false, set.unasked(rt)
 	}
 	got, downloaded, err := set.ensureBlob(ctx, startAt(rt.files, set.Position(c.Upstream)), reg, c.Key(), c.SHA, e, tail)
 	if err != nil {

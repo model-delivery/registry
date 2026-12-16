@@ -252,6 +252,8 @@ func followedUpstream(f client.FollowEntry) string {
 		return fmt.Sprint(f.UpstreamPosition)
 	case client.BindingUnconfigured:
 		return "not configured"
+	case client.BindingOutOfScope:
+		return fmt.Sprintf("%d, out of scope", f.UpstreamPosition)
 	}
 	return "-"
 }

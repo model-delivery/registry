@@ -256,6 +256,7 @@ func TestServeHelpListsEverySetting(t *testing.T) {
 		"addr":                        "REGISTRY_ADDR",
 		"data":                        "REGISTRY_DATA",
 		"upstream":                    "REGISTRY_UPSTREAM",
+		"upstream-scope":              "REGISTRY_UPSTREAM_SCOPE",
 		"require-auth":                "REGISTRY_REQUIRE_AUTH",
 		"require-admin-token":         "REGISTRY_REQUIRE_ADMIN_TOKEN",
 		"pull-through":                "REGISTRY_PULL_THROUGH",

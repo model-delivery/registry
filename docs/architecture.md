@@ -370,6 +370,18 @@ the registry for every request; `Plan.ExecuteWith`, `Plan.RecordLazy` and
 gave the listing may answer for the repository the listing names (it can
 differ from the one asked for after a rename).
 
+**Scopes.** An upstream's scope (`Upstream.Scope`) is a list of
+patterns, matched by `mirror.MatchAny`, the matcher pull-through's allow
+list uses too. Before anything else, a route keeps the eligible upstreams
+(`Upstreams.eligible`): those whose scope matches the repository when any
+does, and otherwise those with no scope. Both lists of the route are cut
+to them, so a scope applies to names and to file content alike. A held
+repository bound to an upstream that is not eligible has no names list at
+all: its operations fail with a `mirror.OwnerError` that says so, which a
+sync turns into `held` refs, as for an upstream that is down, and the
+server warns at start (`Server.warnOutOfScope`). A route with an empty
+list answers before any upstream is asked (`Upstreams.unasked`).
+
 **Binding.** A repository is bound by being recorded: its first revision
 sets `repos.upstream`. One whose upstream is no longer configured is
 bound again by the next mirror or sync an upstream answers

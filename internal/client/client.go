@@ -286,6 +286,10 @@ type RepoDetail struct {
 const (
 	BindingBound        = "bound"
 	BindingUnconfigured = "unconfigured"
+	// BindingOutOfScope: the upstream it comes from is configured, and
+	// its scope does not cover the repository; nothing is asked about its
+	// names until it is moved with MirrorRebind.
+	BindingOutOfScope = "out_of_scope"
 )
 
 // Repo describes one repository; repo is its key (RepoKey).
@@ -788,6 +792,9 @@ type UpstreamStatus struct {
 	URL      string `json:"url"`
 	// Token says whether a token is configured for it.
 	Token bool `json:"token"`
+	// Scope is the patterns of the repositories it is asked about; empty
+	// when it has none, and from a registry of v0.6.1 or older.
+	Scope []string `json:"scope"`
 	// Breaker is closed (it is asked), open (it has been failing and is
 	// skipped) or half_open (the next request tries it).
 	Breaker string `json:"breaker"`

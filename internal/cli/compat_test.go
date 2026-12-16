@@ -380,7 +380,10 @@ func seedCompat(t *testing.T) *compatRun {
 		proxy.ServeHTTP(w, r)
 	}))
 	t.Cleanup(front.Close)
-	c.local = regtest.Start(t, server.Config{AnonymousRead: true, Upstream: front.URL, PullThrough: true})
+	// The one upstream has a scope that covers every repository, so that
+	// the upstreams' documents carry the scope key and nothing else changes.
+	c.local = regtest.Start(t, server.Config{AnonymousRead: true, PullThrough: true,
+		Upstreams: []server.UpstreamConfig{{URL: front.URL, Scope: []string{"*/*", "datasets/*/*"}}}})
 
 	hubClient := client.New(c.hub.URL, c.hub.Admin)
 	tiny := map[string]string{"config.json": `{"a":1}`, "weights.bin": strings.Repeat("w", 4096)}

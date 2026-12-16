@@ -105,8 +105,11 @@ For a repository with an `upstream`, `binding` says how the registry
 treats it: `bound` when that upstream is configured, with
 `upstream_position` its place in the list; `unconfigured` when it is not,
 so that its names are asked of the upstreams in order until a mirror or
-sync binds it to the one that answers. Both are absent for a repository
-created here.
+sync binds it to the one that answers; `out_of_scope` when that upstream
+is configured and its [scope](operations.md#scopes) does not cover the
+repository, so that nothing is asked about its names until it is moved
+(`POST /api/v1/mirror/rebind`). Both are absent for a repository created
+here.
 
 ### Inspect a revision
 
@@ -412,9 +415,14 @@ says only whether one is configured.
 {"upstreams": [
   {"position": 1, "url": "https://huggingface.co", "token": true, "breaker": "open",
    "last_success": "...", "last_failure": "...", "last_failure_cause": "unavailable", "last_failure_reason": "it answered 503"},
-  {"position": 2, "url": "https://models.example.com", "token": false, "breaker": "closed", "last_success": "..."}
+  {"position": 2, "url": "https://models.example.com", "token": false, "scope": ["acme/*", "datasets/acme/*"],
+   "breaker": "closed", "last_success": "..."}
 ]}
 ```
+
+`scope` is the upstream's [scope](operations.md#scopes): the patterns of
+the repositories it is asked about. It is absent for an upstream without
+one, which is asked about everything no scope covers.
 
 `breaker` is `closed` (the upstream is asked), `open` (it has been
 failing and is skipped for a while) or `half_open` (the next request tries

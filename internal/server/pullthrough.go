@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"path"
 	"sync"
 	"time"
 
@@ -203,21 +202,11 @@ func newPuller(reg *registry.Registry, upstreams *mirror.Upstreams, allow []stri
 
 // allowed reports whether the repository with key repo may be fetched on
 // demand. With no patterns configured, every repository may, models and
-// datasets. A pattern is a glob over the whole key, for example
-// "meta-llama/*" or "*/*-GGUF". The key of a dataset begins with
-// "datasets/" and a glob's * never matches a slash, so those patterns name
-// models only, as they always have, and "datasets/meta-llama/*" or
-// "datasets/*/*" name datasets.
+// datasets. The patterns are those of mirror.MatchAny, which an upstream's
+// scope uses too: "meta-llama/*" or "*/*-GGUF" name models only, as they
+// always have, and "datasets/meta-llama/*" or "datasets/*/*" name datasets.
 func (p *puller) allowed(repo string) bool {
-	if len(p.allow) == 0 {
-		return true
-	}
-	for _, pattern := range p.allow {
-		if ok, _ := path.Match(pattern, repo); ok {
-			return true
-		}
-	}
-	return false
+	return len(p.allow) == 0 || mirror.MatchAny(p.allow, repo)
 }
 
 // share runs a file fetch once per key however many callers ask for it at

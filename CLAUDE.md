@@ -196,8 +196,11 @@ are exercised), `task build`, `task docker`.
   `Upstreams.route` (`internal/mirror/route.go`), and every operation takes
   its candidates from there; `Plan.ExecuteWith`, `Plan.RecordLazy` and
   `MirrorRefsFrom` check the listing's upstream again before they record.
-  Do not hand an operation a list of upstreams of its own making.
-  `internal/server/binding_test.go` is where a case joins.
+  Do not hand an operation a list of upstreams of its own making. An
+  upstream's scope narrows the route for names and files alike, before
+  the binding (`Upstreams.eligible`); its patterns are matched by
+  `mirror.MatchAny` and nothing else. `internal/server/binding_test.go`
+  and `scope_test.go` are where a case joins.
 - **Small request bodies are read with `Server.readJSON` or
   `Server.formValue`**, which bound their size and the time the client has
   to send them. Blob and file transfers are deliberately unbounded in
@@ -244,7 +247,9 @@ are exercised), `task build`, `task docker`.
   admin token, the upstream tokens, the S3 keys) are read from the
   environment only; an upstream's token is tied to it by its place in the
   list (`REGISTRY_UPSTREAM_TOKEN`, `REGISTRY_UPSTREAM_TOKEN_2`, ...), and
-  one with no upstream at its place stops the server. A value that cannot be read stops the server with a
+  one with no upstream at its place stops the server; the scopes
+  (`REGISTRY_UPSTREAM_SCOPE`, `_2`, ...) are numbered and checked the same
+  way. A value that cannot be read stops the server with a
   usage error naming the setting; never fall back to a default in silence.
   `TestServeHelpListsEverySetting` is where a new setting joins, and the
   table in `docs/configuration.md` (the README shows only the common ones).

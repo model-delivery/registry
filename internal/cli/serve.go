@@ -11,7 +11,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -83,6 +82,8 @@ func cmdServe(e *env, args []string) error {
 	requireAuth := c.Bool("require-auth", c.envBool("REGISTRY_REQUIRE_AUTH"), "require a token for downloads and browsing too (env REGISTRY_REQUIRE_AUTH)")
 	requireAdmin := c.Bool("require-admin-token", c.envBool("REGISTRY_REQUIRE_ADMIN_TOKEN"), "refuse to start without a supplied admin token instead of generating one and printing it (env REGISTRY_REQUIRE_ADMIN_TOKEN); use where logs are collected")
 	pullThrough := c.Bool("pull-through", c.envBool("REGISTRY_PULL_THROUGH"), "fetch a model from the upstream hub the first time a client asks for one the registry does not hold (env REGISTRY_PULL_THROUGH); limit which with --pull-through-allow")
+	var scopes stringList
+	c.Var(&scopes, "upstream-scope", "the repositories an upstream is asked about, as N=patterns: its place in the --upstream list, then patterns in the form of --pull-through-allow, such as \"2=acme/*,datasets/acme/*\"; repeatable, once per upstream. An upstream with a scope is asked about nothing else, and a repository a scope matches is asked of no other upstream (env REGISTRY_UPSTREAM_SCOPE for the first, REGISTRY_UPSTREAM_SCOPE_2, ... for the others; any flag replaces them all)")
 	allowList := c.String("pull-through-allow", e.getenv("REGISTRY_PULL_THROUGH_ALLOW"), "repositories pull-through may fetch: comma-separated patterns over namespace/name, or datasets/namespace/name for a dataset, such as \"meta-llama/*,*/*-GGUF,datasets/acme/*\"; empty allows all (env REGISTRY_PULL_THROUGH_ALLOW)")
 	pullMaxFile := c.Int64("pull-through-max-file-bytes", c.envBytes("REGISTRY_PULL_THROUGH_MAX_FILE_BYTES"), "largest file pull-through fetches on demand, in bytes; 0 for no limit (env REGISTRY_PULL_THROUGH_MAX_FILE_BYTES)")
 	pullStream := c.Bool("pull-through-stream", c.envBoolOr("REGISTRY_PULL_THROUGH_STREAM", true), "send a file pull-through is fetching to the clients waiting for it while it arrives, holding back its end until it is verified; =false sends nothing until the file is stored (env REGISTRY_PULL_THROUGH_STREAM)")
@@ -117,7 +118,7 @@ func cmdServe(e *env, args []string) error {
 	if err != nil {
 		return err
 	}
-	upstreams, err := upstreamSettings(e, *upstream)
+	upstreams, err := upstreamSettings(e, *upstream, scopes)
 	if err != nil {
 		return err
 	}
@@ -183,9 +184,13 @@ func cmdServe(e *env, args []string) error {
 	for i, u := range upstreams {
 		shown[i] = mirror.Redacted(u.URL)
 	}
-	if len(upstreams) > 1 {
+	if len(upstreams) > 1 || len(upstreams[0].Scope) > 0 {
 		for i, u := range upstreams {
-			log.Info("upstream", "position", i+1, "url", shown[i], "token", u.Token != "")
+			attrs := []any{"position", i + 1, "url", shown[i], "token", u.Token != ""}
+			if len(u.Scope) > 0 {
+				attrs = append(attrs, "scope", strings.Join(u.Scope, ","))
+			}
+			log.Info("upstream", attrs...)
 		}
 	}
 	if *syncEvery > 0 {
@@ -416,7 +421,7 @@ func (s *storageFlags) open(e *env, data string) (blob.Store, error) {
 }
 
 // lastNumberedToken is the highest n for which REGISTRY_UPSTREAM_TOKEN_<n>
-// is looked at. A token numbered beyond the list up to it stops the server;
+// and REGISTRY_UPSTREAM_SCOPE_<n> are looked at. A token numbered beyond the list up to it stops the server;
 // the environment cannot be listed, so a limit there has to be.
 const lastNumberedToken = 99
 
@@ -433,7 +438,11 @@ const lastNumberedToken = 99
 // could send it somewhere it was not meant for once the list changes.
 //
 // One address, with no comma, is used exactly as given, as it always was.
-func upstreamSettings(e *env, value string) ([]server.UpstreamConfig, error) {
+//
+// Each upstream's scope comes from scopeFlags, the --upstream-scope flags,
+// when any is given, and otherwise from the environment, numbered as the
+// tokens are (upstreamScopes).
+func upstreamSettings(e *env, value string, scopeFlags []string) ([]server.UpstreamConfig, error) {
 	const setting = "REGISTRY_UPSTREAM (--upstream)"
 	var urls []string
 	switch {
@@ -458,6 +467,9 @@ func upstreamSettings(e *env, value string) ([]server.UpstreamConfig, error) {
 	if _, err := mirror.NewUpstreams(list, nil, nil); err != nil {
 		return nil, usagef("%s: %v", setting, err)
 	}
+	if err := upstreamScopes(e, out, scopeFlags); err != nil {
+		return nil, err
+	}
 	out[0].Token = e.getenv("REGISTRY_UPSTREAM_TOKEN")
 	if e.getenv("REGISTRY_UPSTREAM_TOKEN_1") != "" {
 		return nil, usagef("REGISTRY_UPSTREAM_TOKEN_1 is set: the first upstream's token is REGISTRY_UPSTREAM_TOKEN, and the numbered ones start at 2")
@@ -476,6 +488,69 @@ func upstreamSettings(e *env, value string) ([]server.UpstreamConfig, error) {
 	return out, nil
 }
 
+// upstreamScopes sets the scope of each upstream in out: from the
+// --upstream-scope flags (N=patterns) when any is given, and otherwise from
+// REGISTRY_UPSTREAM_SCOPE (the first's) and REGISTRY_UPSTREAM_SCOPE_<n>.
+// As with the tokens, a scope for a place the list does not have stops the
+// server, and so does REGISTRY_UPSTREAM_SCOPE_1, and a pattern that cannot
+// match any repository is refused.
+func upstreamScopes(e *env, out []server.UpstreamConfig, flags []string) error {
+	set := func(setting string, pos int, list string) error {
+		if pos < 1 || pos > len(out) {
+			return usagef("%s names upstream %d, but REGISTRY_UPSTREAM (--upstream) lists %d upstream(s): a scope is for the upstream at that place in the list; remove it, or add the upstream it is for",
+				setting, pos, len(out))
+		}
+		if out[pos-1].Scope != nil {
+			return usagef("%s: upstream %d is given a scope twice; list all of its patterns once, separated by commas", setting, pos)
+		}
+		var scope []string
+		for _, pattern := range strings.Split(list, ",") {
+			if pattern = strings.TrimSpace(pattern); pattern == "" {
+				continue
+			}
+			if err := mirror.CheckScopePattern(pattern); err != nil {
+				return usagef("%s: %v", setting, err)
+			}
+			scope = append(scope, pattern)
+		}
+		if len(scope) == 0 {
+			return usagef("%s: the scope of upstream %d has no pattern; leave it out for an upstream asked about everything no scope claims", setting, pos)
+		}
+		out[pos-1].Scope = scope
+		return nil
+	}
+	if len(flags) > 0 {
+		for _, f := range flags {
+			n, list, ok := strings.Cut(f, "=")
+			pos, err := strconv.Atoi(strings.TrimSpace(n))
+			if !ok || err != nil {
+				return usagef("--upstream-scope %q: write the upstream's place in the list, then =, then its patterns, such as 2=acme/*,datasets/acme/*", f)
+			}
+			if err := set("--upstream-scope", pos, list); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if e.getenv("REGISTRY_UPSTREAM_SCOPE_1") != "" {
+		return usagef("REGISTRY_UPSTREAM_SCOPE_1 is set: the first upstream's scope is REGISTRY_UPSTREAM_SCOPE, and the numbered ones start at 2")
+	}
+	if v := e.getenv("REGISTRY_UPSTREAM_SCOPE"); v != "" {
+		if err := set("REGISTRY_UPSTREAM_SCOPE", 1, v); err != nil {
+			return err
+		}
+	}
+	for n := 2; n <= lastNumberedToken; n++ {
+		name := fmt.Sprintf("REGISTRY_UPSTREAM_SCOPE_%d", n)
+		if v := e.getenv(name); v != "" {
+			if err := set(name, n, v); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // pullThroughAllow reads the allow list: patterns separated by commas.
 func pullThroughAllow(list string) ([]string, error) {
 	var allow []string
@@ -483,8 +558,8 @@ func pullThroughAllow(list string) ([]string, error) {
 		if pattern = strings.TrimSpace(pattern); pattern == "" {
 			continue
 		}
-		if _, err := path.Match(pattern, "a/b"); err != nil {
-			return nil, usagef("REGISTRY_PULL_THROUGH_ALLOW (--pull-through-allow): %q is not a valid pattern", pattern)
+		if err := mirror.CheckPattern(pattern); err != nil {
+			return nil, usagef("REGISTRY_PULL_THROUGH_ALLOW (--pull-through-allow): %v", err)
 		}
 		allow = append(allow, pattern)
 	}

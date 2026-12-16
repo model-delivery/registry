@@ -164,6 +164,9 @@ func ListRefsFrom(ctx context.Context, set *Upstreams, key string, slot Slot) (R
 	if err != nil {
 		return RefListing{}, err
 	}
+	if len(rt.names) == 0 {
+		return RefListing{}, set.unasked(rt)
+	}
 	var listed []UpstreamRef
 	from, err := set.try(ctx, rt.names, key, nil, func(m member) error {
 		return blame(hold(ctx, slot, func() (err error) {

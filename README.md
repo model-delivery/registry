@@ -331,7 +331,8 @@ row, and the exact routes.
 - **Several upstreams are tried in order, not combined.** A revision's
   listing comes whole from one upstream. A repository's branches and tags
   come from the upstream it was first recorded from, and for one not held
-  yet from the first upstream that has it. See
+  yet from the first upstream that has it, among those whose scope covers
+  it. See
   [several upstreams](docs/operations.md#several-upstreams).
 - **Repository ids are `namespace/name`**, and are case-sensitive.
 

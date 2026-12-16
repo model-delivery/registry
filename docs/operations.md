@@ -973,7 +973,7 @@ repository's upstream by its place in the list, `not configured`, or
 
 With several upstreams the metrics count each by its place in the list
 (the `upstream` metrics, under [Monitoring](#monitoring)), and the
-alerts there include one for the first upstream failing for ten minutes.
+alerts there include one for an upstream failing for ten minutes.
 A revision's `upstream` field in the API says which upstream it came
 from.
 
@@ -1366,20 +1366,42 @@ groups:
       - alert: RegistryMirrorNotSyncing
         expr: modelregistry_sync_oldest_success_age_seconds > 3 * 3600
         for: 10m
-      # With several upstreams: the first one (the preferred one) has been
-      # failing for ten minutes, and the others are carrying the load. It
-      # has failed since it last answered, and has not answered for 10m.
-      - alert: RegistryFirstUpstreamFailing
+      # With several upstreams: one of them has been failing for ten
+      # minutes. It has failed since it last answered, and has not answered
+      # for 10m. The upstream label is its place in the list. The
+      # repositories recorded from it are not checked until it answers.
+      - alert: RegistryUpstreamDown
         expr: |
-          modelregistry_upstream_last_failure_timestamp_seconds{upstream="1"}
-            > modelregistry_upstream_last_success_timestamp_seconds{upstream="1"}
-          and time() - modelregistry_upstream_last_success_timestamp_seconds{upstream="1"} > 600
+          modelregistry_upstream_last_failure_timestamp_seconds
+            > modelregistry_upstream_last_success_timestamp_seconds
+          and time() - modelregistry_upstream_last_success_timestamp_seconds > 600
         for: 5m
 ```
 
-The first upstream alert stays quiet while nothing asks the upstream at
-all; `modelregistry_upstream_breaker_state{upstream="1"} == 2` held for
-ten minutes says the same thing while requests are arriving.
+The upstream alert stays quiet while nothing asks the upstream at all;
+`modelregistry_upstream_breaker_state == 2` held for ten minutes says the
+same thing while requests are arriving.
+
+**One page for one outage.** A followed repository is checked only at the
+upstream it was recorded from, so while that upstream is down its checks
+fail (`modelregistry_sync_failures_total{outcome="upstream"}`), and after
+three intervals `RegistryMirrorNotSyncing` fires as well. That is two
+alerts with one cause. The registry does not hide either: silence the
+second one where alerts are routed. In Alertmanager:
+
+```yaml
+inhibit_rules:
+  - source_matchers: [alertname="RegistryUpstreamDown"]
+    target_matchers: [alertname="RegistryMirrorNotSyncing"]
+    equal: [instance]
+```
+
+`equal` names the label that tells one registry from another in your
+setup. The sync alert is then quiet for that registry while any of its
+upstreams is down, also for a repository recorded from an upstream that is
+up, and returns if checks still fail once the upstream answers. With one
+upstream there are no upstream series, and `RegistryMirrorNotSyncing` is
+the alert for the upstream being down.
 
 Three more that cost nothing to add: `modelregistry_verify_last_run_blobs{status!="ok"} > 0`
 (a verify run found damage), `increase(modelregistry_pullthrough_fetches_total{outcome="local"}[15m]) > 0`

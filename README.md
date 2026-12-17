@@ -174,8 +174,9 @@ The server and the command line are the same program, `modelctl`.
 | **With Go** | `go install github.com/model-delivery/registry/cmd/modelctl@latest` |
 | **From source** | `task build`; see [building from source](#building-from-source). |
 
-The Homebrew and Scoop packages install the same release binaries and
-follow each release within about an hour, and so does the Helm chart.
+The Homebrew and Scoop packages install the same release binaries. They
+and the Helm chart are updated on a schedule, so they can take up to about
+a day to follow a release.
 The Unraid template runs the `latest` image. More package managers and NAS app catalogues are
 [on the roadmap](docs/roadmap.md#packaging).
 

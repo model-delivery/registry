@@ -16,6 +16,15 @@ several upstreams tried in order. They are in the registry now: see the
 [keeping mirrors up to date](operations.md#keeping-mirrors-up-to-date) and
 [several upstreams](operations.md#several-upstreams).
 
+- **Traces, exported over OTLP.** The registry already writes the ids
+  OpenTelemetry expects on its log lines and reads W3C `traceparent` (see
+  [logs](operations.md#logs)). Next is a span for each request and for
+  each upstream fetch, sent to a Collector over OTLP, and `traceparent`
+  sent on to the upstream. It will be off unless
+  `OTEL_EXPORTER_OTLP_ENDPOINT` is set. The open question is how: the
+  OpenTelemetry Go SDK, which is several new dependencies, or a small
+  exporter of OTLP over HTTP written here, in keeping with the standard
+  library first.
 - **Mirror selected files.** `modelctl mirror --include "*.gguf"` to fetch
   chosen files of a large repository ahead of time. Pull-through caching
   already fetches only the files that are downloaded; this is the same for

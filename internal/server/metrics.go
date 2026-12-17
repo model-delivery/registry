@@ -500,10 +500,16 @@ func statusClass(status int) string {
 
 // instrument counts every request: how many are in flight, and, once one
 // has been answered, its class of route, method and class of status, and
-// for the routes that are timed how long it took. It is the outermost
-// handler, so a request refused before it reaches a route is counted too.
+// for the routes that are timed how long it took. It also gives each
+// request its ids (logging.go). It is the outermost handler, so a request
+// refused before it reaches a route is counted, and named, too.
 func (s *Server) instrument(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Every request has its ids (logging.go): its log lines carry them,
+		// and the response names the request id, errors included.
+		ids, _ := requestIDs(r.Header)
+		w.Header().Set(headerRequestID, ids.request)
+		r = r.WithContext(withLogIDs(r.Context(), ids))
 		m := &s.m
 		route := routeClass(r)
 		seen := &statusWriter{ResponseWriter: w}

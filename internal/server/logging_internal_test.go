@@ -7,6 +7,8 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"net/http"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -59,5 +61,125 @@ func TestContextHandlerSurvivesWithAndIsAppliedOnce(t *testing.T) {
 	got := out.String()
 	if n := strings.Count(got, `"request_id":"r1"`); n != 1 || !strings.Contains(got, `"component":"test"`) {
 		t.Fatalf("the line has request_id %d times, want once, with the logger's own attribute:\n%s", n, got)
+	}
+}
+
+// traceparent is read as W3C Trace Context says, and anything it does not
+// accept is ignored.
+func TestParseTraceparent(t *testing.T) {
+	t.Parallel()
+	const (
+		trace  = "4bf92f3577b34da6a3ce929d0e0e4736"
+		parent = "00f067aa0ba902b7"
+		valid  = "00-" + trace + "-" + parent + "-01"
+	)
+	tests := []struct {
+		name   string
+		values []string
+		ok     bool
+	}{
+		{"valid, sampled", []string{valid}, true},
+		{"valid, not sampled", []string{"00-" + trace + "-" + parent + "-00"}, true},
+		{"absent", nil, false},
+		{"empty", []string{""}, false},
+		{"two headers", []string{valid, valid}, false},
+		{"version 00 with more after it", []string{valid + "-what"}, false},
+		{"version 00 one short", []string{valid[:54]}, false},
+		{"a later version, as long", []string{"01-" + trace + "-" + parent + "-01"}, true},
+		{"a later version with a field after it", []string{"cc-" + trace + "-" + parent + "-01-what-the-future-will-be-like"}, true},
+		{"a later version with text run on", []string{"cc-" + trace + "-" + parent + "-01what"}, false},
+		{"version ff", []string{"ff-" + trace + "-" + parent + "-01"}, false},
+		{"version not hex", []string{"0x-" + trace + "-" + parent + "-01"}, false},
+		{"trace id all zero", []string{"00-00000000000000000000000000000000-" + parent + "-01"}, false},
+		{"parent id all zero", []string{"00-" + trace + "-0000000000000000-01"}, false},
+		{"upper-case trace id", []string{"00-" + strings.ToUpper(trace) + "-" + parent + "-01"}, false},
+		{"upper-case parent id", []string{"00-" + trace + "-00F067AA0BA902B7-01"}, false},
+		{"upper-case flags", []string{"00-" + trace + "-" + parent + "-0A"}, false},
+		{"trace id short", []string{"00-" + trace[1:] + "-" + parent + "-01-"}, false},
+		{"trace id not hex", []string{"00-" + "g" + trace[1:] + "-" + parent + "-01"}, false},
+		{"parent id not hex", []string{"00-" + trace + "-" + "z" + parent[1:] + "-01"}, false},
+		{"separators wrong", []string{"00_" + trace + "_" + parent + "_01"}, false},
+		{"flags not hex", []string{"00-" + trace + "-" + parent + "-0g"}, false},
+		{"spaces around", []string{" " + valid + " "}, false},
+		{"a newline in it", []string{"00-" + trace + "-" + parent + "-0\n"}, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			gotTrace, gotParent, ok := parseTraceparent(tc.values)
+			if ok != tc.ok {
+				t.Fatalf("%q: ok %v, want %v", tc.values, ok, tc.ok)
+			}
+			if ok && (gotTrace != trace || gotParent != parent) {
+				t.Fatalf("%q: trace %q parent %q, want %q and %q", tc.values, gotTrace, gotParent, trace, parent)
+			}
+			if !ok && (gotTrace != "" || gotParent != "") {
+				t.Fatalf("%q: refused, but returned %q and %q", tc.values, gotTrace, gotParent)
+			}
+		})
+	}
+}
+
+// A request's ids: the caller's trace when its traceparent is valid and a
+// new one otherwise, a new span every time, and the caller's X-Request-Id
+// only when it is short and plain.
+func TestRequestIDs(t *testing.T) {
+	t.Parallel()
+	const (
+		trace  = "4bf92f3577b34da6a3ce929d0e0e4736"
+		parent = "00f067aa0ba902b7"
+	)
+	tests := []struct {
+		name          string
+		header        http.Header
+		wantTrace     string // empty: a new one
+		wantParent    string
+		wantRequestID string // empty: the span id
+	}{
+		{"nothing sent", http.Header{}, "", "", ""},
+		{"a valid traceparent", http.Header{"Traceparent": {"00-" + trace + "-" + parent + "-01"}}, trace, parent, ""},
+		{"a malformed traceparent", http.Header{"Traceparent": {"00-" + trace + "-" + parent}}, "", "", ""},
+		{"a proxy's request id", http.Header{"X-Request-Id": {"9f1c2b7e-1d2a-4c51-9a8e-3b1f0c6d7e21"}}, "", "", "9f1c2b7e-1d2a-4c51-9a8e-3b1f0c6d7e21"},
+		{"the longest request id taken", http.Header{"X-Request-Id": {strings.Repeat("a", maxRequestIDLen)}}, "", "", strings.Repeat("a", maxRequestIDLen)},
+		{"a request id too long", http.Header{"X-Request-Id": {strings.Repeat("a", maxRequestIDLen+1)}}, "", "", ""},
+		{"a request id with a newline", http.Header{"X-Request-Id": {"abc\nlevel=ERROR"}}, "", "", ""},
+		{"a request id with a space", http.Header{"X-Request-Id": {"abc def"}}, "", "", ""},
+		{"a request id with a quote", http.Header{"X-Request-Id": {`abc"def`}}, "", "", ""},
+		{"a request id not ASCII", http.Header{"X-Request-Id": {"abcé"}}, "", "", ""},
+		{"two request ids", http.Header{"X-Request-Id": {"one", "two"}}, "", "", ""},
+		{"an empty request id", http.Header{"X-Request-Id": {""}}, "", "", ""},
+	}
+	hex16, hex32 := regexp.MustCompile(`^[0-9a-f]{16}$`), regexp.MustCompile(`^[0-9a-f]{32}$`)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ids, gotParent := requestIDs(tc.header)
+			if !hex16.MatchString(ids.span) || allZero(ids.span) {
+				t.Errorf("span id %q is not 16 hex digits", ids.span)
+			}
+			if !hex32.MatchString(ids.trace) || allZero(ids.trace) {
+				t.Errorf("trace id %q is not 32 hex digits", ids.trace)
+			}
+			if tc.wantTrace != "" && ids.trace != tc.wantTrace {
+				t.Errorf("trace id %q, want the caller's %q", ids.trace, tc.wantTrace)
+			}
+			if tc.wantTrace == "" && ids.trace == trace {
+				t.Errorf("trace id is the caller's, from a header that was not valid")
+			}
+			if gotParent != tc.wantParent {
+				t.Errorf("parent %q, want %q", gotParent, tc.wantParent)
+			}
+			want := tc.wantRequestID
+			if want == "" {
+				want = ids.span
+			}
+			if ids.request != want {
+				t.Errorf("request id %q, want %q", ids.request, want)
+			}
+			again, _ := requestIDs(tc.header)
+			if again.span == ids.span {
+				t.Errorf("two requests have the same span id %q", ids.span)
+			}
+		})
 	}
 }

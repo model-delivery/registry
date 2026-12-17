@@ -360,6 +360,9 @@ func TestStreamSendsOneFetchToEveryClientWhileItArrives(t *testing.T) {
 		t.Fatalf("headers differ:\n streamed %v\n stored   %v", a, b)
 	}
 	for _, name := range names(again.Header) {
+		if name == "X-Request-Id" {
+			continue // each request's own
+		}
 		if a, b := first.Header.Get(name), again.Header.Get(name); a != b {
 			t.Errorf("%s: streamed %q, stored %q", name, a, b)
 		}

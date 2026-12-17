@@ -5,7 +5,10 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"log/slog"
+	"net/http"
 )
 
 // How log lines are tied to the work they are about.
@@ -34,6 +37,15 @@ type logIDs struct {
 }
 
 type logIDsKey struct{}
+
+// withLogIDs returns ctx carrying ids, for contextHandler to add to the
+// lines logged with it.
+func withLogIDs(ctx context.Context, ids logIDs) context.Context {
+	if ids == (logIDs{}) {
+		return ctx
+	}
+	return context.WithValue(ctx, logIDsKey{}, ids)
+}
 
 // logIDsFrom is the ids ctx carries; none when it carries none.
 func logIDsFrom(ctx context.Context) logIDs {
@@ -84,4 +96,124 @@ func withContextIDs(logger *slog.Logger) *slog.Logger {
 		return logger
 	}
 	return slog.New(contextHandler{logger.Handler()})
+}
+
+// ---- the ids of a request ----
+
+// The headers a request's ids come in and go out in.
+const (
+	// headerRequestID is answered on every response with the request's id,
+	// for a user to quote. A caller (a proxy in front, usually) may send
+	// one; it is used when requestIDOK accepts it.
+	headerRequestID = "X-Request-Id"
+	// headerTraceparent is W3C Trace Context's. It is read, never sent.
+	headerTraceparent = "Traceparent"
+)
+
+// maxRequestIDLen is the longest X-Request-Id the registry takes from a
+// caller. A UUID is 36 characters.
+const maxRequestIDLen = 64
+
+// requestIDs makes the ids of a request:
+//
+//   - trace_id is the trace the caller's valid traceparent names, or else a
+//     new one, so that every request's lines carry one.
+//   - span_id is new for every request: the registry's own handling of it.
+//   - request_id is the caller's X-Request-Id when requestIDOK accepts it,
+//     and otherwise the span id. Either way it is one id per request.
+//
+// parent is the span id the caller's traceparent names, empty without one.
+func requestIDs(h http.Header) (ids logIDs, parent string) {
+	ids.span = newID(8)
+	if trace, from, ok := parseTraceparent(h.Values(headerTraceparent)); ok {
+		ids.trace, parent = trace, from
+	} else {
+		ids.trace = newID(16)
+	}
+	ids.request = ids.span
+	if v := h.Values(headerRequestID); len(v) == 1 && requestIDOK(v[0]) {
+		ids.request = v[0]
+	}
+	return ids, parent
+}
+
+// requestIDOK reports whether a caller's X-Request-Id is used as it is: 1
+// to maxRequestIDLen letters, digits, '-', '_' or '.'. It ends up in log
+// lines and is caller-controlled, so anything else is replaced, not
+// cleaned.
+func requestIDOK(id string) bool {
+	if id == "" || len(id) > maxRequestIDLen {
+		return false
+	}
+	for i := range len(id) {
+		switch c := id[i]; {
+		case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9', c == '-', c == '_', c == '.':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// parseTraceparent reads a traceparent header as W3C Trace Context level 1
+// says to, and returns its trace id and parent id. Anything it does not
+// accept is ignored (ok is false), never refused: the request goes on as if
+// the header were not there.
+//
+// The header is version-traceid-parentid-flags, all lower-case hex: the
+// version 2 digits and not ff, the trace id 32 and not all zero, the parent
+// id 16 and not all zero, the flags 2. Version 00 is exactly that long. A
+// later version may add fields after another '-', which are not read. More
+// than one header is not one traceparent, and is ignored too.
+func parseTraceparent(values []string) (trace, parent string, ok bool) {
+	if len(values) != 1 {
+		return "", "", false
+	}
+	const length = 2 + 1 + 32 + 1 + 16 + 1 + 2 // 55
+	h := values[0]
+	if len(h) < length || h[2] != '-' || h[35] != '-' || h[52] != '-' {
+		return "", "", false
+	}
+	version, trace, parent, flags := h[0:2], h[3:35], h[36:52], h[53:55]
+	switch {
+	case !lowerHex(version) || version == "ff",
+		version == "00" && len(h) != length,
+		version != "00" && len(h) > length && h[length] != '-',
+		!lowerHex(trace) || allZero(trace),
+		!lowerHex(parent) || allZero(parent),
+		!lowerHex(flags):
+		return "", "", false
+	}
+	return trace, parent, true
+}
+
+// lowerHex reports whether s is only the digits 0-9 and a-f.
+func lowerHex(s string) bool {
+	for i := range len(s) {
+		if c := s[i]; ('0' > c || c > '9') && ('a' > c || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func allZero(s string) bool {
+	for i := range len(s) {
+		if s[i] != '0' {
+			return false
+		}
+	}
+	return true
+}
+
+// newID is n random bytes in lower-case hex, never all zero: 16 bytes
+// make a trace id, 8 a span id.
+func newID(n int) string {
+	b := make([]byte, n)
+	for {
+		_, _ = rand.Read(b) // never fails (crypto/rand)
+		if id := hex.EncodeToString(b); !allZero(id) {
+			return id
+		}
+	}
 }

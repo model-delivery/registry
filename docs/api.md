@@ -37,6 +37,15 @@ other Hugging Face compatible ones are described in
   model the field is absent, so model documents are unchanged.
 - **Revision** means a branch name, a tag name, or a 40-character revision
   id.
+- **Request ids**: every answer, on every route and errors included, has
+  an `X-Request-Id` header. Quote it in a bug report: the server's log
+  lines for that request carry it as `request_id`. A caller (usually a
+  proxy in front) may send its own `X-Request-Id`; it is used when it is 1
+  to 64 letters, digits, `-`, `_` or `.`, and replaced otherwise.
+- **Trace context**: a valid W3C `traceparent` header puts its trace id on
+  the server's log lines for the request, as `trace_id`. One that is not
+  valid is ignored; the request is answered all the same. The registry
+  does not send `traceparent` on to upstreams.
 
 Examples assume:
 

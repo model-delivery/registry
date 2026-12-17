@@ -281,7 +281,8 @@ answers `302` with `Location` (a signed bucket URL), `X-Linked-Etag`,
 files served from its CDN. `huggingface_hub` is tested in this mode too.
 
 Errors carry `X-Error-Code` (`RepoNotFound`, `RevisionNotFound`,
-`EntryNotFound`) so clients raise their usual exceptions.
+`EntryNotFound`) so clients raise their usual exceptions. Every answer
+carries `X-Request-Id`, as the Hub's do.
 
 **Identifiers match upstream for mirrored models.** The revision id is the
 upstream commit id. The `ETag` is the SHA-256 for LFS files and the git

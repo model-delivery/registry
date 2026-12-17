@@ -1428,6 +1428,33 @@ Keys an operator can rely on, in both formats:
   `datasets/namespace/name`), the revision id and the file a line is about.
 - `took`: how long something took. Text shows it as `1.5s`; JSON as a
   number of nanoseconds.
+- `request_id`, `trace_id`, `span_id`: on every line written while a
+  request is served. See below.
+
+**Joining a request's lines.** Every request gets three ids, and every
+line written while it is served carries them, after the line's own keys:
+
+- `request_id` is the one to search for. The answer carries it in its
+  `X-Request-Id` header, so a user can quote it. It is the `X-Request-Id`
+  a proxy in front sent, when that is 1 to 64 letters, digits, `-`, `_`
+  or `.`, so proxy and registry lines join on it; otherwise it is the
+  registry's `span_id`.
+- `trace_id` is the trace of a caller that sent a valid W3C `traceparent`
+  header, and otherwise one the registry makes for the request. A client
+  that traces its calls finds the registry's lines under its own trace.
+- `span_id` is the registry's own handling of the request, new for each.
+
+`trace_id` and `span_id` are the names OpenTelemetry log pipelines read,
+so a Collector links these lines to traces without mapping.
+
+**Sending the log to OpenTelemetry.** Run the registry with
+`--log-format json` and let an OpenTelemetry Collector read its standard
+error: the `filelog` receiver over the container's log files, with its
+`json_parser` operator, is the usual way. Parse `time` as the timestamp,
+`level` as the severity, and `trace_id` and `span_id` with its
+`trace_parser`, and each record carries the request's trace context. The metrics reach the same Collector through its `prometheus`
+receiver, scraping `/metrics` as above. Traces from the registry itself
+are not there yet; see the [roadmap](roadmap.md).
 
 No token, upstream password or `Authorization` header is ever logged. The
 one exception is the admin token generated at first start, which is

@@ -556,7 +556,7 @@ func TestFollowListSurvivesARestart(t *testing.T) {
 	}
 
 	second := push(t, hub.inst, "acme/tiny", with("config.json", `{"v":2}`), client.PushOptions{})
-	reg, err := registry.Open(first.Data, nil)
+	reg, err := registry.Open(context.Background(), first.Data, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

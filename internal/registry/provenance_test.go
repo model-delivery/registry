@@ -47,7 +47,7 @@ func TestUpgradeFromSchemaVersion4(t *testing.T) {
 	dir := t.TempDir()
 	buildVersion4(t, dir)
 
-	r, err := Open(dir, nil)
+	r, err := Open(context.Background(), dir, nil)
 	if err != nil {
 		t.Fatalf("open a version 4 data directory: %v", err)
 	}
@@ -114,7 +114,7 @@ func TestInterruptedUpgradeFromSchemaVersion4(t *testing.T) {
 	buildVersion4(t, dir)
 
 	stop := errors.New("the process died")
-	if r, err := openWithHook(dir, nil, func(v int) error {
+	if r, err := openWithHook(context.Background(), dir, nil, func(v int) error {
 		if v == 5 {
 			return stop
 		}
@@ -136,9 +136,50 @@ func TestInterruptedUpgradeFromSchemaVersion4(t *testing.T) {
 	if err != nil || v != 4 || columns != 0 {
 		t.Fatalf("after the interrupted upgrade: version %d, %d upstream columns (%v); want the version 4 database untouched", v, columns, err)
 	}
-	r, err := Open(dir, nil)
+	r, err := Open(context.Background(), dir, nil)
 	if err != nil {
 		t.Fatalf("open after the interrupted upgrade: %v", err)
+	}
+	defer func() { _ = r.Close() }()
+	checkVersion3Contents(t, r)
+}
+
+// An upgrade whose context is cancelled part-way (the server is told to
+// stop while it migrates) is abandoned as a failed one is: the database
+// stays at version 4, and the next start upgrades it.
+func TestCancelledUpgradeFromSchemaVersion4(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	buildVersion4(t, dir)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r, err := openWithHook(ctx, dir, nil, func(v int) error {
+		if v == 5 {
+			cancel() // the last step has run, and nothing is committed yet
+		}
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		if r != nil {
+			_ = r.Close()
+		}
+		t.Fatalf("open with its context cancelled during the upgrade: %v, want it abandoned", err)
+	}
+	raw, err := sql.Open("sqlite", "file:"+filepath.ToSlash(filepath.Join(dir, "registry.db"))+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v, columns int
+	err = raw.QueryRowContext(context.Background(), `SELECT (SELECT user_version FROM pragma_user_version),
+		(SELECT COUNT(*) FROM pragma_table_info('commits') WHERE name = 'upstream')`).Scan(&v, &columns)
+	_ = raw.Close()
+	if err != nil || v != 4 || columns != 0 {
+		t.Fatalf("after the cancelled upgrade: version %d, %d upstream columns (%v); want the version 4 database untouched", v, columns, err)
+	}
+	r, err = Open(context.Background(), dir, nil)
+	if err != nil {
+		t.Fatalf("open after the cancelled upgrade: %v", err)
 	}
 	defer func() { _ = r.Close() }()
 	checkVersion3Contents(t, r)

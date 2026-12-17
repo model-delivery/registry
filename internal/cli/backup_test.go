@@ -232,7 +232,7 @@ func TestRestoreFromAFile(t *testing.T) {
 
 func TestScheduledBackupsRunAndPrune(t *testing.T) {
 	t.Parallel()
-	reg, err := registry.Open(t.TempDir(), nil)
+	reg, err := registry.Open(context.Background(), t.TempDir(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

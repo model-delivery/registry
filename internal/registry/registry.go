@@ -216,12 +216,16 @@ func (k *keyLock) lock(key string) func() {
 
 // Open opens the registry whose metadata lives in dataDir, creating it on
 // first use. File content goes to store; nil means local files in dataDir.
-func Open(dataDir string, store blob.Store) (*Registry, error) {
-	return openWithHook(dataDir, store, nil)
+//
+// ctx bounds the schema migration a newer version may need at the first
+// open: cancelling it abandons the migration, which leaves the database at
+// its old version (see migrate).
+func Open(ctx context.Context, dataDir string, store blob.Store) (*Registry, error) {
+	return openWithHook(ctx, dataDir, store, nil)
 }
 
 // openWithHook is Open, with a hook into the schema migration for tests.
-func openWithHook(dataDir string, store blob.Store, hook stepHook) (*Registry, error) {
+func openWithHook(ctx context.Context, dataDir string, store blob.Store, hook stepHook) (*Registry, error) {
 	if err := os.MkdirAll(dataDir, 0o750); err != nil {
 		return nil, fmt.Errorf("create data dir: %w", err)
 	}
@@ -241,7 +245,7 @@ func openWithHook(dataDir string, store blob.Store, hook stepHook) (*Registry, e
 		return nil, err
 	}
 	r := &Registry{db: db, blobs: store, now: time.Now, dir: dir}
-	if err := r.migrate(hook); err != nil {
+	if err := r.migrate(ctx, hook); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -274,8 +278,7 @@ func (r *Registry) Close() error { return r.db.Close() }
 // interrupted migration (a crash, a full disk, a failed step) leaves the
 // database as it was, at its old version, and the next start migrates it
 // again. Nothing reads the database before migrate has returned.
-func (r *Registry) migrate(hook stepHook) error {
-	ctx := context.Background()
+func (r *Registry) migrate(ctx context.Context, hook stepHook) error {
 	var v int
 	if err := r.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&v); err != nil {
 		return fmt.Errorf("read schema version: %w", err)

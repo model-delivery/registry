@@ -24,7 +24,7 @@ func TestBackupAndRestore(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
-	r, err := Open(dir, nil)
+	r, err := Open(context.Background(), dir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func TestBackupAndRestore(t *testing.T) {
 		t.Fatalf("restore = %+v, %q, %v", got, previous, err)
 	}
 
-	restored, err := Open(dir, store)
+	restored, err := Open(context.Background(), dir, store)
 	if err != nil {
 		t.Fatalf("open after restore: %v", err)
 	}
@@ -224,7 +224,7 @@ func TestBackupStoredButNotPrunedIsNotAFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := &brokenArchive{Store: fs}
-	r, err := Open(dir, store)
+	r, err := Open(context.Background(), dir, store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -495,7 +495,7 @@ func TestRestoreRules(t *testing.T) {
 
 	t.Run("never overwrites an existing database unless told to, and then keeps it", func(t *testing.T) {
 		target := t.TempDir()
-		live, err := Open(target, nil)
+		live, err := Open(context.Background(), target, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -508,7 +508,7 @@ func TestRestoreRules(t *testing.T) {
 			t.Fatalf("restore over an existing database: %v", err)
 		}
 		// Untouched by the refusal.
-		check, _ := Open(target, nil)
+		check, _ := Open(context.Background(), target, nil)
 		if _, err := check.Resolve(ctx, "acme/existing", "main"); err != nil {
 			t.Fatalf("the existing database was damaged by a refused restore: %v", err)
 		}
@@ -518,7 +518,7 @@ func TestRestoreRules(t *testing.T) {
 		if err != nil || previous == "" {
 			t.Fatalf("restore with replace: %q, %v", previous, err)
 		}
-		after, err := Open(target, nil)
+		after, err := Open(context.Background(), target, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -550,7 +550,7 @@ func TestRestoreRules(t *testing.T) {
 				t.Errorf("the orphan %s file was left in place: %v", suffix, err)
 			}
 		}
-		after, err := Open(target, nil)
+		after, err := Open(context.Background(), target, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -587,7 +587,7 @@ func TestRestoreRules(t *testing.T) {
 
 	t.Run("a restore that fails puts the existing database back", func(t *testing.T) {
 		target := t.TempDir()
-		live, err := Open(target, nil)
+		live, err := Open(context.Background(), target, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -609,7 +609,7 @@ func TestRestoreRules(t *testing.T) {
 				t.Errorf("%s was left behind by a restore that failed", e.Name())
 			}
 		}
-		back, err := Open(target, nil)
+		back, err := Open(context.Background(), target, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -643,7 +643,7 @@ func TestRestoreReplaceKeepsTheOldDatabasesWriteAheadLog(t *testing.T) {
 	// leaves on disk. Checkpointing is off, so what it committed is in the
 	// write-ahead log and nowhere else.
 	liveDir := t.TempDir()
-	live, err := Open(liveDir, nil)
+	live, err := Open(context.Background(), liveDir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -709,7 +709,7 @@ func TestRestoreReplaceKeepsTheOldDatabasesWriteAheadLog(t *testing.T) {
 	_ = kept.Close()
 
 	// And the restored registry is the snapshot, with none of the old rows.
-	after, err := Open(crashed, nil)
+	after, err := Open(context.Background(), crashed, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -726,7 +726,7 @@ func TestRestoreBackup(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
-	r, err := Open(dir, nil)
+	r, err := Open(context.Background(), dir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

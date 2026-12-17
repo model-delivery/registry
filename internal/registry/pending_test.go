@@ -292,7 +292,7 @@ func TestUpgradeFromSchemaVersion1(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	r, err := Open(dir, nil)
+	r, err := Open(context.Background(), dir, nil)
 	if err != nil {
 		t.Fatalf("open a version 1 data directory: %v", err)
 	}
@@ -317,7 +317,7 @@ func TestUpgradeFromSchemaVersion1(t *testing.T) {
 
 	// Opening it again is a no-op.
 	_ = r.Close()
-	again, err := Open(dir, nil)
+	again, err := Open(context.Background(), dir, nil)
 	if err != nil {
 		t.Fatalf("reopen after upgrade: %v", err)
 	}

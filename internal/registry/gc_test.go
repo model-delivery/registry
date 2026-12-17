@@ -201,7 +201,7 @@ func openStuck(t *testing.T) (*Registry, *stuckStore, blob.Store) {
 		t.Fatal(err)
 	}
 	store := &stuckStore{Store: fs}
-	r, err := Open(dir, store)
+	r, err := Open(context.Background(), dir, store)
 	if err != nil {
 		t.Fatal(err)
 	}

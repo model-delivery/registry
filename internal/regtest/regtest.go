@@ -61,7 +61,7 @@ func Start(t testing.TB, cfg server.Config) *Instance {
 func StartWith(t testing.TB, cfg server.Config, store blob.Store) *Instance {
 	t.Helper()
 	in := &Instance{Data: t.TempDir()}
-	reg, err := registry.Open(in.Data, store)
+	reg, err := registry.Open(context.Background(), in.Data, store)
 	if err != nil {
 		t.Fatal(err)
 	}

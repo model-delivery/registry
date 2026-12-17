@@ -356,7 +356,7 @@ func (w *recordingWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter
 
 func startRecorder(t *testing.T, cfg server.Config, watch string) *recorder {
 	t.Helper()
-	reg, err := registry.Open(t.TempDir(), nil)
+	reg, err := registry.Open(context.Background(), t.TempDir(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

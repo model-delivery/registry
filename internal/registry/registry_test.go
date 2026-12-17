@@ -17,7 +17,7 @@ import (
 
 func open(t *testing.T) *Registry {
 	t.Helper()
-	r, err := Open(t.TempDir(), nil)
+	r, err := Open(context.Background(), t.TempDir(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -493,7 +493,7 @@ func TestReopenKeepsData(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
-	r, err := Open(dir, nil)
+	r, err := Open(context.Background(), dir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -509,7 +509,7 @@ func TestReopenKeepsData(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	r2, err := Open(dir, nil)
+	r2, err := Open(context.Background(), dir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

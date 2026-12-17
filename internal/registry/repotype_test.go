@@ -397,7 +397,7 @@ func TestUpgradeFromSchemaVersion2(t *testing.T) {
 	dir := t.TempDir()
 	buildVersion2(t, dir)
 
-	r, err := Open(dir, nil)
+	r, err := Open(context.Background(), dir, nil)
 	if err != nil {
 		t.Fatalf("open a version 2 data directory: %v", err)
 	}
@@ -434,7 +434,7 @@ func TestUpgradeFromSchemaVersion2(t *testing.T) {
 
 	// Opening it again is a no-op.
 	_ = r.Close()
-	again, err := Open(dir, nil)
+	again, err := Open(context.Background(), dir, nil)
 	if err != nil {
 		t.Fatalf("reopen after upgrade: %v", err)
 	}
@@ -455,7 +455,7 @@ func TestRestoreABackupOfSchemaVersion2(t *testing.T) {
 	if err != nil || info.SchemaVersion != 2 || info.Repos != 3 {
 		t.Fatalf("restore a version 2 backup: %+v, %v", info, err)
 	}
-	r, err := Open(dataDir, nil)
+	r, err := Open(context.Background(), dataDir, nil)
 	if err != nil {
 		t.Fatalf("open the restored data directory: %v", err)
 	}
@@ -479,7 +479,7 @@ func TestInterruptedUpgradeLeavesTheOldVersion(t *testing.T) {
 	// The rebuild of the repositories table has run, inside the
 	// transaction, when the upgrade is stopped.
 	stop := errors.New("the process died")
-	if r, err := openWithHook(dir, nil, func(v int) error {
+	if r, err := openWithHook(context.Background(), dir, nil, func(v int) error {
 		if v == 3 {
 			return stop
 		}
@@ -504,7 +504,7 @@ func TestInterruptedUpgradeLeavesTheOldVersion(t *testing.T) {
 		t.Fatalf("after the interrupted upgrade: version %d, type column %d, %d repositories (%v); want the version 2 database untouched", v, typeColumns, repos, err)
 	}
 
-	r, err := Open(dir, nil)
+	r, err := Open(context.Background(), dir, nil)
 	if err != nil {
 		t.Fatalf("open after the interrupted upgrade: %v", err)
 	}

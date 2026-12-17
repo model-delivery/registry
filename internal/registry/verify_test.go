@@ -51,7 +51,7 @@ func openHooked(t *testing.T) (*Registry, *hookStore, string) {
 		t.Fatal(err)
 	}
 	store := &hookStore{Store: fs}
-	r, err := Open(dir, store)
+	r, err := Open(context.Background(), dir, store)
 	if err != nil {
 		t.Fatal(err)
 	}

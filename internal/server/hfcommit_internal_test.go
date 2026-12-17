@@ -27,7 +27,7 @@ func TestHFCommitConflicts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reg, err := registry.Open(t.TempDir(), fs)
+	reg, err := registry.Open(context.Background(), t.TempDir(), fs)
 	if err != nil {
 		t.Fatal(err)
 	}

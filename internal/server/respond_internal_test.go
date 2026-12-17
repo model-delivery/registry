@@ -118,7 +118,7 @@ func upstreamFailures(t *testing.T) (invalid, mismatch, unreachable error) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reg, err := registry.Open(t.TempDir(), nil)
+	reg, err := registry.Open(context.Background(), t.TempDir(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -540,7 +540,7 @@ func TestPullerStopsItsJobs(t *testing.T) {
 // the log must.
 func TestStatBlobLogsWhenItFails(t *testing.T) {
 	t.Parallel()
-	reg, err := registry.Open(t.TempDir(), nil)
+	reg, err := registry.Open(context.Background(), t.TempDir(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

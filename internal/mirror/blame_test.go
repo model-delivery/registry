@@ -120,7 +120,7 @@ func TestFailuresAreAttributedToTheUpstreamOrToTheRegistry(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		reg, err := registry.Open(t.TempDir(), noRoom{fs})
+		reg, err := registry.Open(context.Background(), t.TempDir(), noRoom{fs})
 		if err != nil {
 			t.Fatal(err)
 		}

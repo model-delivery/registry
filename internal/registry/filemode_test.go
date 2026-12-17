@@ -46,7 +46,7 @@ func TestDatabaseFilesAreOwnerOnly(t *testing.T) {
 	}
 
 	dir := t.TempDir()
-	r, err := Open(dir, nil)
+	r, err := Open(context.Background(), dir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +74,7 @@ func TestDatabaseFilesAreOwnerOnly(t *testing.T) {
 	if err := os.Chmod(filepath.Join(dir, "registry.db"), 0o644); err != nil { //nolint:gosec // the loose mode is the test's starting point.
 		t.Fatal(err)
 	}
-	again, err := Open(dir, nil)
+	again, err := Open(context.Background(), dir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

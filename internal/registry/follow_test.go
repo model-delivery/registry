@@ -269,7 +269,7 @@ func TestUpgradeFromSchemaVersion3(t *testing.T) {
 	dir := t.TempDir()
 	buildVersion3(t, dir)
 
-	r, err := Open(dir, nil)
+	r, err := Open(context.Background(), dir, nil)
 	if err != nil {
 		t.Fatalf("open a version 3 data directory: %v", err)
 	}
@@ -301,7 +301,7 @@ func TestUpgradeFromSchemaVersion3(t *testing.T) {
 
 	// The follow list survives reopening.
 	_ = r.Close()
-	again, err := Open(dir, nil)
+	again, err := Open(context.Background(), dir, nil)
 	if err != nil {
 		t.Fatalf("reopen after upgrade: %v", err)
 	}
@@ -321,7 +321,7 @@ func TestInterruptedUpgradeFromSchemaVersion3(t *testing.T) {
 	buildVersion3(t, dir)
 
 	stop := errors.New("the process died")
-	if r, err := openWithHook(dir, nil, func(v int) error {
+	if r, err := openWithHook(context.Background(), dir, nil, func(v int) error {
 		if v == 4 {
 			return stop
 		}
@@ -346,7 +346,7 @@ func TestInterruptedUpgradeFromSchemaVersion3(t *testing.T) {
 		t.Fatalf("after the interrupted upgrade: version %d, follows tables %d, %d repositories (%v); want the version 3 database untouched", v, tables, repos, err)
 	}
 
-	r, err := Open(dir, nil)
+	r, err := Open(context.Background(), dir, nil)
 	if err != nil {
 		t.Fatalf("open after the interrupted upgrade: %v", err)
 	}

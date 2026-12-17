@@ -155,7 +155,7 @@ func cmdServe(e *env, args []string) error {
 		}
 	}
 
-	reg, err := registry.Open(*data, store)
+	reg, err := registry.Open(e.ctx, *data, store)
 	if err != nil {
 		return fmt.Errorf("open data directory %s: %w", *data, err)
 	}

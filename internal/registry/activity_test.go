@@ -84,7 +84,7 @@ func TestActivityFollowsBackups(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := &brokenArchive{Store: fs}
-	r, err := Open(dir, store)
+	r, err := Open(context.Background(), dir, store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +132,7 @@ func TestActivityFollowsVerifyRuns(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
-	r, err := Open(dir, nil)
+	r, err := Open(context.Background(), dir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

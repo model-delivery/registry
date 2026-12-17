@@ -179,7 +179,7 @@ func TestPullThroughConcurrentDownloadsOfOneFileShareOneFetch(t *testing.T) {
 	hub.hold = make(chan struct{})
 	// The registry under test, behind a handler that counts the requests
 	// that have reached it.
-	reg, err := registry.Open(t.TempDir(), nil)
+	reg, err := registry.Open(context.Background(), t.TempDir(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

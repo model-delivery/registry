@@ -1524,7 +1524,8 @@ seconds before it is killed (on Kubernetes, raise
 
 Replace the binary or the image and restart. The database schema is
 versioned; a newer server upgrades it at start, in one transaction, so a
-start that is interrupted leaves the old version to be upgraded again. A
+start that is interrupted, by a crash or by stopping the server while it
+upgrades, leaves the old version to be upgraded again. A
 server refuses to open a data directory written by a newer version than
 itself, so take a backup before upgrading if you might need to go back.
 

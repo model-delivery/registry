@@ -151,7 +151,7 @@ func TestServeStopsItsOwnWorkBeforeTheRegistryCloses(t *testing.T) { //nolint:pa
 		t.Fatal(err)
 	}
 	store := &watchedStore{Store: fs, backupStarted: make(chan struct{})}
-	reg, err := registry.Open(t.TempDir(), store)
+	reg, err := registry.Open(context.Background(), t.TempDir(), store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -306,7 +306,7 @@ func TestServeStopsRequestsBeforeTheRegistryCloses(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			reg, err := registry.Open(t.TempDir(), fs)
+			reg, err := registry.Open(context.Background(), t.TempDir(), fs)
 			if err != nil {
 				t.Fatal(err)
 			}

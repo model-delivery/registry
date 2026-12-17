@@ -28,7 +28,7 @@ func TestOnlyServeClearsStaging(t *testing.T) {
 	data := t.TempDir()
 
 	// A registry with one stored backup.
-	reg, err := registry.Open(data, nil)
+	reg, err := registry.Open(context.Background(), data, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

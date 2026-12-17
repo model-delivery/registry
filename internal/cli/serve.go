@@ -597,14 +597,23 @@ func newLogger(w io.Writer, format, level string) (*slog.Logger, error) {
 	default:
 		return nil, usagef("REGISTRY_LOG_LEVEL (--log-level) must be debug, info, warn or error; got %q", level)
 	}
-	opts := &slog.HandlerOptions{Level: lvl}
 	switch strings.ToLower(strings.TrimSpace(format)) {
 	case logFormatText:
-		return slog.New(slog.NewTextHandler(w, opts)), nil
+		return slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{Level: lvl})), nil
 	case logFormatJSON:
-		return slog.New(slog.NewJSONHandler(w, opts)), nil
+		return slog.New(slog.NewJSONHandler(w, &slog.HandlerOptions{Level: lvl, ReplaceAttr: durationsInMilliseconds})), nil
 	}
 	return nil, usagef("REGISTRY_LOG_FORMAT (--log-format) must be %s or %s; got %q", logFormatText, logFormatJSON, format)
+}
+
+// durationsInMilliseconds writes a duration in a JSON log line as a number
+// of milliseconds, with a fraction. slog's own form is nanoseconds, which
+// nothing downstream expects. Text lines keep the form "1.5s".
+func durationsInMilliseconds(_ []string, a slog.Attr) slog.Attr {
+	if a.Value.Kind() == slog.KindDuration {
+		a.Value = slog.Float64Value(float64(a.Value.Duration()) / float64(time.Millisecond))
+	}
+	return a
 }
 
 // backupSettings reads the schedule for metadata backups from the

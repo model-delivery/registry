@@ -1427,7 +1427,7 @@ Keys an operator can rely on, in both formats:
 - `repo`, `sha`, `path`: the repository (`namespace/name`, or
   `datasets/namespace/name`), the revision id and the file a line is about.
 - `took`: how long something took. Text shows it as `1.5s`; JSON as a
-  number of nanoseconds.
+  number of milliseconds (`1500`, or `0.25` for a quarter of one).
 - `request_id`, `trace_id`, `span_id`: on every line written while a
   request is served. See below.
 

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/model-delivery/registry/internal/regtest"
 )
@@ -171,6 +172,51 @@ func TestServeAccessLogSetting(t *testing.T) {
 			const line = `msg=request method=GET route=api path=/api/v1/repos status=200`
 			if got := strings.Contains(logs.String(), line); got != tc.on {
 				t.Fatalf("access line logged %v, want %v:\n%s", got, tc.on, logs.String())
+			}
+		})
+	}
+}
+
+// A duration is a number of milliseconds in a JSON line, which is what
+// those who parse it expect, and stays readable ("1.5s") in a text line.
+func TestLoggedDurationsAreMillisecondsInJSON(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		took time.Duration
+		json float64
+		text string
+	}{
+		{"seconds", 1500 * time.Millisecond, 1500, "took=1.5s"},
+		{"less than a millisecond", 250 * time.Microsecond, 0.25, "took=250µs"},
+		{"nothing", 0, 0, "took=0s"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var out bytes.Buffer
+			log, err := newLogger(&out, "json", "info")
+			if err != nil {
+				t.Fatal(err)
+			}
+			log.Info("done", "took", tc.took)
+			var line struct {
+				Took *float64 `json:"took"`
+			}
+			if err := json.Unmarshal(out.Bytes(), &line); err != nil {
+				t.Fatalf("%v in %s", err, out.String())
+			}
+			if line.Took == nil || *line.Took != tc.json {
+				t.Fatalf("took in %s; want %v milliseconds", out.String(), tc.json)
+			}
+
+			out.Reset()
+			if log, err = newLogger(&out, "text", "info"); err != nil {
+				t.Fatal(err)
+			}
+			log.Info("done", "took", tc.took)
+			if !strings.Contains(out.String(), tc.text) {
+				t.Fatalf("text line %q; want it to contain %q", out.String(), tc.text)
 			}
 		})
 	}

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -44,6 +45,12 @@ const (
 	// checked against their upstream: each check asks the upstream for the
 	// repository's refs, and a hub limits how often it is asked.
 	minSyncInterval = 5 * time.Minute
+)
+
+// The formats log lines are written in.
+const (
+	logFormatText = "text"
+	logFormatJSON = "json"
 )
 
 // The kinds of storage for model files.
@@ -98,10 +105,15 @@ func cmdServe(e *env, args []string) error {
 	restoreEmpty := c.Bool("restore-if-empty", c.envBool("REGISTRY_RESTORE_IF_EMPTY"), "when the data directory has no database, start from the newest stored backup (env REGISTRY_RESTORE_IF_EMPTY)")
 	storage := c.storageFlags("where model files are kept: filesystem or s3 (env REGISTRY_STORAGE); s3 is configured with the --s3-* flags")
 	s3Redirect := c.Bool("s3-redirect", c.envBool("REGISTRY_S3_REDIRECT"), "with s3 storage, answer downloads with a redirect to a signed URL on the object store instead of streaming them through the registry (env REGISTRY_S3_REDIRECT)")
+	logFormat := c.String("log-format", e.envOr("REGISTRY_LOG_FORMAT", logFormatText), "how log lines are written: text (key=value) or json, one object per line (env REGISTRY_LOG_FORMAT)")
+	logLevel := c.String("log-level", e.envOr("REGISTRY_LOG_LEVEL", "info"), "the least severe log lines written: debug, info, warn or error (env REGISTRY_LOG_LEVEL)")
 	if _, err := c.parse(args, 0, 0); err != nil {
 		return err
 	}
-	log := slog.New(slog.NewTextHandler(e.stderr, nil))
+	log, err := newLogger(e.stderr, *logFormat, *logLevel)
+	if err != nil {
+		return err
+	}
 
 	if err := checkBackupSettings(*backupEvery, *backupKeep); err != nil {
 		return err
@@ -564,6 +576,33 @@ func pullThroughAllow(list string) ([]string, error) {
 		allow = append(allow, pattern)
 	}
 	return allow, nil
+}
+
+// newLogger is the server's logger: lines of the given format, written to
+// w, at the given level and above. A format or level it does not know is a
+// usage error naming the setting.
+func newLogger(w io.Writer, format, level string) (*slog.Logger, error) {
+	var lvl slog.Level
+	switch strings.ToLower(strings.TrimSpace(level)) {
+	case "debug":
+		lvl = slog.LevelDebug
+	case "info":
+		lvl = slog.LevelInfo
+	case "warn":
+		lvl = slog.LevelWarn
+	case "error":
+		lvl = slog.LevelError
+	default:
+		return nil, usagef("REGISTRY_LOG_LEVEL (--log-level) must be debug, info, warn or error; got %q", level)
+	}
+	opts := &slog.HandlerOptions{Level: lvl}
+	switch strings.ToLower(strings.TrimSpace(format)) {
+	case logFormatText:
+		return slog.New(slog.NewTextHandler(w, opts)), nil
+	case logFormatJSON:
+		return slog.New(slog.NewJSONHandler(w, opts)), nil
+	}
+	return nil, usagef("REGISTRY_LOG_FORMAT (--log-format) must be %s or %s; got %q", logFormatText, logFormatJSON, format)
 }
 
 // backupSettings reads the schedule for metadata backups from the

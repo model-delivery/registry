@@ -35,6 +35,8 @@ these settings is in [operations.md](operations.md).
 | `--backup-keep` | `REGISTRY_BACKUP_KEEP` | `48` | How many stored backups to keep; `0` keeps all |
 | `--sync-interval` | `REGISTRY_SYNC_INTERVAL` | `0` (off) | Check each followed repository against the upstream this often and mirror what has moved, for example `1h`; at least five minutes. See [keeping mirrors up to date](operations.md#keeping-mirrors-up-to-date) |
 | `--restore-if-empty` | `REGISTRY_RESTORE_IF_EMPTY` | `false` | At start, if there is no database, restore the newest stored backup |
+| `--log-format` | `REGISTRY_LOG_FORMAT` | `text` | How log lines are written: `text` (`key=value`) or `json` (one object per line). See [logs](operations.md#logs) |
+| `--log-level` | `REGISTRY_LOG_LEVEL` | `info` | The least severe log lines written: `debug`, `info`, `warn` or `error` |
 
 An on/off variable accepts `true` and `false`, and also `1`, `0`, `yes`,
 `no`, `on` and `off`. Any other value stops the server at start with an
@@ -143,6 +145,10 @@ follows read access: open when downloads are open, and with
 sends as a bearer token. The metrics, a scrape configuration and alerts
 for a backup that is too old, a failing upstream and a full fetch queue
 are in [monitoring](operations.md#monitoring).
+
+The server writes its log to standard error, as text unless
+`--log-format json` is set. What a line carries, and how to collect the
+lines, is in [logs](operations.md#logs).
 
 Namespaces called `metrics` and `datasets` cannot be used for
 repositories, like `api`, `ui`, `static` and `healthz`.

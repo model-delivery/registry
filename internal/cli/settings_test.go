@@ -274,6 +274,8 @@ func TestServeHelpListsEverySetting(t *testing.T) {
 		"s3-region":                   "REGISTRY_S3_REGION",
 		"s3-prefix":                   "REGISTRY_S3_PREFIX",
 		"s3-redirect":                 "REGISTRY_S3_REDIRECT",
+		"log-format":                  "REGISTRY_LOG_FORMAT",
+		"log-level":                   "REGISTRY_LOG_LEVEL",
 	}
 	for flagName, variable := range settings {
 		// The flag's own entry: its name at the start of a line, and the

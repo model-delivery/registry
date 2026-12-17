@@ -10,6 +10,8 @@ env REGISTRY_ADMIN_TOKEN_FILE
 env REGISTRY_BACKUP_INTERVAL
 env REGISTRY_BACKUP_KEEP
 env REGISTRY_DATA
+env REGISTRY_LOG_FORMAT
+env REGISTRY_LOG_LEVEL
 env REGISTRY_MAX_BLOB_BYTES
 env REGISTRY_PULL_THROUGH
 env REGISTRY_PULL_THROUGH_ALLOW
@@ -37,6 +39,8 @@ flag --addr
 flag --backup-interval
 flag --backup-keep
 flag --data
+flag --log-format
+flag --log-level
 flag --max-blob-bytes
 flag --pull-through
 flag --pull-through-allow

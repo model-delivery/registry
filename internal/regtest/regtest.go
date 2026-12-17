@@ -134,7 +134,9 @@ func (l *LogBuffer) String() string {
 // package therefore cannot import.
 type RunFunc func(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string) int
 
-var listenAddr = regexp.MustCompile(`addr=(127\.0\.0\.1:\d+)`)
+// listenAddr finds the address in the line that says where the server
+// listens, written as text (addr=...) or as JSON ("addr":"...").
+var listenAddr = regexp.MustCompile(`\baddr"?[=:]"?(127\.0\.0\.1:\d+)`)
 
 const (
 	// startTimeout is how long RunServe waits for the server to say where

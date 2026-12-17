@@ -1412,6 +1412,27 @@ The metrics do not replace the log. A failure is counted by kind; which
 repository and file it was, and the upstream's reason, are in the log
 line of that failure.
 
+## Logs
+
+The server writes its log to standard error, one line per event. With no
+setting it is text, `key=value` pairs after the time, level and message.
+`--log-format json` (`REGISTRY_LOG_FORMAT=json`) writes the same lines as
+one JSON object each, with the keys `time`, `level` and `msg` followed by
+the line's own. `--log-level` (`REGISTRY_LOG_LEVEL`) sets the least severe
+line written: `debug`, `info` (the default), `warn` or `error`.
+
+Keys an operator can rely on, in both formats:
+
+- `error`: why something failed.
+- `repo`, `sha`, `path`: the repository (`namespace/name`, or
+  `datasets/namespace/name`), the revision id and the file a line is about.
+- `took`: how long something took. Text shows it as `1.5s`; JSON as a
+  number of nanoseconds.
+
+No token, upstream password or `Authorization` header is ever logged. The
+one exception is the admin token generated at first start, which is
+printed once (see [the first admin token](#the-first-admin-token)).
+
 ## Stopping the server
 
 `modelctl serve` stops on an interrupt or `SIGTERM`. It stops accepting

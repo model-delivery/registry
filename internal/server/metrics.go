@@ -507,9 +507,10 @@ func (s *Server) instrument(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Every request has its ids (logging.go): its log lines carry them,
 		// and the response names the request id, errors included.
-		ids, _ := requestIDs(r.Header)
+		ids, parent := requestIDs(r.Header)
 		w.Header().Set(headerRequestID, ids.request)
-		r = r.WithContext(withLogIDs(r.Context(), ids))
+		state := &requestState{}
+		r = r.WithContext(context.WithValue(withLogIDs(r.Context(), ids), requestStateKey{}, state))
 		m := &s.m
 		route := routeClass(r)
 		seen := &statusWriter{ResponseWriter: w}
@@ -519,8 +520,12 @@ func (s *Server) instrument(next http.Handler) http.Handler {
 		// The request leaves the in-flight count last: once it has, it has
 		// been counted.
 		defer func() {
+			took := time.Since(started)
 			m.requests.With(route, methodLabel(r.Method), statusClass(seen.code())).Inc()
-			m.duration[route].Observe(time.Since(started).Seconds())
+			m.duration[route].Observe(took.Seconds())
+			if s.cfg.AccessLog {
+				s.accessLog(r, route, seen, took, state, parent)
+			}
 			m.inFlight.Add(-1)
 		}()
 		next.ServeHTTP(seen, r)
@@ -538,6 +543,8 @@ func (s *Server) instrument(next http.Handler) http.Handler {
 type statusWriter struct {
 	http.ResponseWriter
 	status int
+	// written is the bytes of the body sent, for the access log.
+	written int64
 }
 
 func (w *statusWriter) WriteHeader(status int) {
@@ -551,7 +558,9 @@ func (w *statusWriter) Write(p []byte) (int, error) {
 	if w.status == 0 {
 		w.status = http.StatusOK
 	}
-	return w.ResponseWriter.Write(p)
+	n, err := w.ResponseWriter.Write(p)
+	w.written += int64(n)
+	return n, err
 }
 
 // ReadFrom keeps the server's own way of sending a file (sendfile, where
@@ -560,7 +569,9 @@ func (w *statusWriter) ReadFrom(src io.Reader) (int64, error) {
 	if w.status == 0 {
 		w.status = http.StatusOK
 	}
-	return readFrom(w.ResponseWriter, src)
+	n, err := readFrom(w.ResponseWriter, src)
+	w.written += n
+	return n, err
 }
 
 // Unwrap is how http.ResponseController reaches the writer underneath.

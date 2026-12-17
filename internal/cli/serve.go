@@ -107,6 +107,7 @@ func cmdServe(e *env, args []string) error {
 	s3Redirect := c.Bool("s3-redirect", c.envBool("REGISTRY_S3_REDIRECT"), "with s3 storage, answer downloads with a redirect to a signed URL on the object store instead of streaming them through the registry (env REGISTRY_S3_REDIRECT)")
 	logFormat := c.String("log-format", e.envOr("REGISTRY_LOG_FORMAT", logFormatText), "how log lines are written: text (key=value) or json, one object per line (env REGISTRY_LOG_FORMAT)")
 	logLevel := c.String("log-level", e.envOr("REGISTRY_LOG_LEVEL", "info"), "the least severe log lines written: debug, info, warn or error (env REGISTRY_LOG_LEVEL)")
+	accessLog := c.Bool("access-log", c.envBool("REGISTRY_ACCESS_LOG"), "log one line for each request when it has been answered: method, path, status, bytes, time taken, token name and ids; health checks and metrics scrapes that succeed are left out (env REGISTRY_ACCESS_LOG)")
 	if _, err := c.parse(args, 0, 0); err != nil {
 		return err
 	}
@@ -179,6 +180,7 @@ func cmdServe(e *env, args []string) error {
 		SyncInterval:      *syncEvery,
 		Version:           Version,
 		Logger:            log,
+		AccessLog:         *accessLog,
 
 		PullThroughMaxFileBytes: *pullMaxFile,
 		PullThroughNoStream:     !*pullStream,

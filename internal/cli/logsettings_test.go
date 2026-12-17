@@ -138,3 +138,40 @@ func TestNewLoggerLevels(t *testing.T) {
 		t.Fatalf("an empty level is %v, want a usage error", err)
 	}
 }
+
+// The access log is off unless turned on, by the flag or by the variable.
+func TestServeAccessLogSetting(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name  string
+		env   map[string]string
+		flags []string
+		on    bool
+	}{
+		{"off by default", nil, nil, false},
+		{"on by the flag", nil, []string{"--access-log"}, true},
+		{"on by the variable", map[string]string{"REGISTRY_ACCESS_LOG": "on"}, nil, true},
+		{"the flag wins over the variable", map[string]string{"REGISTRY_ACCESS_LOG": "true"}, []string{"--access-log=false"}, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := map[string]string{"REGISTRY_ADMIN_TOKEN": "md_admin_token_for_the_access_log_test"}
+			for k, v := range tc.env {
+				env[k] = v
+			}
+			logs, addr, stop := regtest.RunServe(t, Run, t.TempDir(), env, tc.flags...)
+			if addr == "" {
+				t.Fatalf("serve did not start:\n%s", logs.String())
+			}
+			if code := regtest.Status(t, "http://"+addr+"/api/v1/repos", ""); code != 200 {
+				t.Fatalf("listing repositories: %d", code)
+			}
+			stop() // every request has been answered, and logged, once it has stopped
+			const line = `msg=request method=GET route=api path=/api/v1/repos status=200`
+			if got := strings.Contains(logs.String(), line); got != tc.on {
+				t.Fatalf("access line logged %v, want %v:\n%s", got, tc.on, logs.String())
+			}
+		})
+	}
+}

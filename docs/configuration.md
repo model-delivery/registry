@@ -37,6 +37,7 @@ these settings is in [operations.md](operations.md).
 | `--restore-if-empty` | `REGISTRY_RESTORE_IF_EMPTY` | `false` | At start, if there is no database, restore the newest stored backup |
 | `--log-format` | `REGISTRY_LOG_FORMAT` | `text` | How log lines are written: `text` (`key=value`) or `json` (one object per line). See [logs](operations.md#logs) |
 | `--log-level` | `REGISTRY_LOG_LEVEL` | `info` | The least severe log lines written: `debug`, `info`, `warn` or `error` |
+| `--access-log` | `REGISTRY_ACCESS_LOG` | `false` | Log one line for each request once it has been answered. See [the access log](operations.md#the-access-log) |
 
 An on/off variable accepts `true` and `false`, and also `1`, `0`, `yes`,
 `no`, `on` and `off`. Any other value stops the server at start with an

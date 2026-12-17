@@ -1431,8 +1431,14 @@ Keys an operator can rely on, in both formats:
 - `request_id`, `trace_id`, `span_id`: on every line written while a
   request is served. See below.
 
-**Joining a request's lines.** Every request gets three ids, and every
-line written while it is served carries them, after the line's own keys:
+No token, upstream password or `Authorization` header is ever logged. The
+one exception is the admin token generated at first start, which is
+printed once (see [the first admin token](#the-first-admin-token)).
+
+### Joining a request's lines
+
+Every request gets three ids, and every line written while it is served
+carries them, after the line's own keys:
 
 - `request_id` is the one to search for. The answer carries it in its
   `X-Request-Id` header, so a user can quote it. It is the `X-Request-Id`
@@ -1447,18 +1453,42 @@ line written while it is served carries them, after the line's own keys:
 `trace_id` and `span_id` are the names OpenTelemetry log pipelines read,
 so a Collector links these lines to traces without mapping.
 
-**Sending the log to OpenTelemetry.** Run the registry with
-`--log-format json` and let an OpenTelemetry Collector read its standard
-error: the `filelog` receiver over the container's log files, with its
-`json_parser` operator, is the usual way. Parse `time` as the timestamp,
-`level` as the severity, and `trace_id` and `span_id` with its
-`trace_parser`, and each record carries the request's trace context. The metrics reach the same Collector through its `prometheus`
-receiver, scraping `/metrics` as above. Traces from the registry itself
-are not there yet; see the [roadmap](roadmap.md).
+### The access log
 
-No token, upstream password or `Authorization` header is ever logged. The
-one exception is the admin token generated at first start, which is
-printed once (see [the first admin token](#the-first-admin-token)).
+With `--access-log` (`REGISTRY_ACCESS_LOG=true`) the server writes one
+line for each request once it has been answered, at `info`, with the
+message `request`:
+
+| Key | |
+|---|---|
+| `method` | The request's method |
+| `route` | Its class of route, as the metrics count it: `download`, `upload`, `api`, `task`, `hf`, `ui`, `probe` or `other` |
+| `path` | The path. The query string is never logged: a signed upload URL carries its grant there |
+| `status` | The status answered |
+| `bytes` | The bytes of the body sent |
+| `took` | How long the request took |
+| `token_name` | The name of the token the request was authenticated with, when it was. Never the token |
+| `parent_span_id` | The caller's span, when it sent a valid `traceparent`. Only this line has it |
+
+and the ids, as on every line of the request. Health checks and metrics
+scrapes that succeed are left out; one that fails is logged.
+
+It is off by default. A client downloading a large file sends many range
+requests for it, and a busy registry would write a line for each, where
+it writes none today. It is its own setting rather than part of
+`--log-level debug`, so that it can be on without the debug lines, and off
+without losing them.
+
+### Sending the log to OpenTelemetry
+
+Run the registry with `--log-format json` and let an OpenTelemetry
+Collector read its standard error: the `filelog` receiver over the
+container's log files, with its `json_parser` operator, is the usual way.
+Parse `time` as the timestamp, `level` as the severity, and `trace_id` and
+`span_id` with its `trace_parser`, and each record carries the request's
+trace context. The metrics reach the same Collector through its
+`prometheus` receiver, scraping `/metrics` as above. Traces from the
+registry itself are not there yet; see the [roadmap](roadmap.md).
 
 ## Stopping the server
 

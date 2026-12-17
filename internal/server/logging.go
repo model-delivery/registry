@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"log/slog"
 	"net/http"
+	"time"
 )
 
 // How log lines are tied to the work they are about.
@@ -26,6 +27,9 @@ const (
 	keyRequestID = "request_id"
 	keyTraceID   = "trace_id"
 	keySpanID    = "span_id"
+	// keyParentSpanID is the caller's span, from its traceparent. Only the
+	// access line has it.
+	keyParentSpanID = "parent_span_id"
 )
 
 // logIDs are the ids a log line carries. Each is empty when it does not
@@ -216,4 +220,55 @@ func newID(n int) string {
 			return id
 		}
 	}
+}
+
+// ---- the access log ----
+
+// requestState is what the access line of a request needs to know that is
+// learnt while it is served. Only the request's own goroutine writes and
+// reads it; a job a request starts copies the ids it needs (logIDs), never
+// this.
+type requestState struct {
+	// tokenName is the name of the token the request was authenticated
+	// with; empty when it presented none the registry knows. Never the
+	// token.
+	tokenName string
+}
+
+type requestStateKey struct{}
+
+// noteTokenName records the name of the token a request was authenticated
+// with, for its access line.
+func noteTokenName(ctx context.Context, name string) {
+	if st, ok := ctx.Value(requestStateKey{}).(*requestState); ok {
+		st.tokenName = name
+	}
+}
+
+// accessLog writes a request's access line, once it has been answered:
+// what was asked, of which class of route, how it was answered, how long it
+// took, and who asked, by the name of their token. The path is logged and
+// the query never is: a signed upload URL carries its grant there. Health
+// checks and metrics scrapes that succeed are left out, so that probes do
+// not fill the log.
+func (s *Server) accessLog(r *http.Request, route string, seen *statusWriter, took time.Duration, st *requestState, parent string) {
+	status := seen.code()
+	if route == routeProbe && status < http.StatusBadRequest {
+		return
+	}
+	attrs := []slog.Attr{
+		slog.String("method", r.Method),
+		slog.String("route", route),
+		slog.String("path", r.URL.Path),
+		slog.Int("status", status),
+		slog.Int64("bytes", seen.written),
+		slog.Duration("took", took),
+	}
+	if st.tokenName != "" {
+		attrs = append(attrs, slog.String("token_name", st.tokenName))
+	}
+	if parent != "" {
+		attrs = append(attrs, slog.String(keyParentSpanID, parent))
+	}
+	s.log.LogAttrs(r.Context(), slog.LevelInfo, "request", attrs...)
 }

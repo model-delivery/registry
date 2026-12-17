@@ -20,6 +20,7 @@ import (
 var booleanSettings = []string{
 	"REGISTRY_REQUIRE_AUTH", "REGISTRY_REQUIRE_ADMIN_TOKEN", "REGISTRY_PULL_THROUGH",
 	"REGISTRY_S3_REDIRECT", "REGISTRY_RESTORE_IF_EMPTY", "REGISTRY_PULL_THROUGH_STREAM",
+	"REGISTRY_ACCESS_LOG",
 }
 
 // A setting that is on unless turned off reads the same spellings, and is
@@ -276,6 +277,7 @@ func TestServeHelpListsEverySetting(t *testing.T) {
 		"s3-redirect":                 "REGISTRY_S3_REDIRECT",
 		"log-format":                  "REGISTRY_LOG_FORMAT",
 		"log-level":                   "REGISTRY_LOG_LEVEL",
+		"access-log":                  "REGISTRY_ACCESS_LOG",
 	}
 	for flagName, variable := range settings {
 		// The flag's own entry: its name at the start of a line, and the

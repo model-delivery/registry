@@ -217,8 +217,8 @@ func TestHostileHeadersAndTokensStayOutOfTheLog(t *testing.T) {
 	for _, format := range []string{"text", "json"} {
 		t.Run(format, func(t *testing.T) {
 			t.Parallel()
-			in, h, logs := logged(t, format, server.Config{})
-			rec := call(h, http.MethodPost, "/api/v1/tokens", in.Admin, `{"name":"hostile","role":"write"}`, hostile)
+			in, h, logs := logged(t, format, server.Config{AccessLog: true})
+			rec := call(h, http.MethodPost, "/api/v1/tokens?token="+in.Write, in.Admin, `{"name":"hostile","role":"write"}`, hostile)
 			if rec.Code != http.StatusCreated {
 				t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
 			}
@@ -231,7 +231,7 @@ func TestHostileHeadersAndTokensStayOutOfTheLog(t *testing.T) {
 				t.Fatalf("the request was not logged:\n%s", got)
 			}
 			for what, secret := range map[string]string{
-				"the admin token": in.Admin, "the created token": created.Token, "Authorization": "Bearer",
+				"the admin token": in.Admin, "the created token": created.Token, "the token in the query": in.Write, "Authorization": "Bearer",
 				"the hostile request id": forged, "the hostile trace id": hostileHead, "the hostile padding": strings.Repeat("x", 100),
 			} {
 				if strings.Contains(got, secret) {
@@ -240,6 +240,130 @@ func TestHostileHeadersAndTokensStayOutOfTheLog(t *testing.T) {
 			}
 			if id := rec.Header().Get("X-Request-Id"); !spanIDShape.MatchString(id) || !strings.Contains(got, id) {
 				t.Errorf("the answer's X-Request-Id %q is not one the registry made, or is not in the log:\n%s", id, got)
+			}
+		})
+	}
+}
+
+// The access log is off unless asked for. On, each request has one line
+// when it has been answered, with what was asked, how it was answered, the
+// token's name and the request's ids, and never the query string. Probes
+// that succeed are left out.
+func TestAccessLog(t *testing.T) {
+	t.Parallel()
+	const (
+		trace  = "4bf92f3577b34da6a3ce929d0e0e4736"
+		parent = "00f067aa0ba902b7"
+	)
+	t.Run("off by default", func(t *testing.T) {
+		t.Parallel()
+		in, h, logs := logged(t, "json", server.Config{})
+		call(h, http.MethodGet, "/api/v1/repos", in.Read, "", nil)
+		call(h, http.MethodGet, "/api/v1/repos/acme/missing", in.Read, "", nil)
+		if got := logs.String(); got != "" {
+			t.Fatalf("with the access log off, reading logged:\n%s", got)
+		}
+	})
+
+	in, h, logs := logged(t, "json", server.Config{AccessLog: true, AnonymousRead: true})
+	tests := []struct {
+		name   string
+		method string
+		path   string
+		token  string
+		header http.Header
+		want   map[string]any // nil: no access line
+	}{
+		{"a read", http.MethodGet, "/api/v1/repos?q=secret-in-the-query", in.Read, http.Header{"X-Request-Id": {"read-1"}},
+			map[string]any{"method": "GET", "route": "api", "path": "/api/v1/repos", "status": 200.0, "token_name": "read", "request_id": "read-1"}},
+		{"refused, anonymous", http.MethodGet, "/api/v1/tokens", "", http.Header{"X-Request-Id": {"refused-1"}},
+			map[string]any{"route": "api", "status": 401.0, "token_name": nil, "request_id": "refused-1"}},
+		{"a download that is not there", http.MethodGet, "/acme/missing/resolve/main/config.json", "", http.Header{"X-Request-Id": {"download-1"}},
+			map[string]any{"route": "download", "status": 404.0, "request_id": "download-1"}},
+		{"traced", http.MethodGet, "/api/v1/repos", in.Read, http.Header{"X-Request-Id": {"traced-1"}, "Traceparent": {"00-" + trace + "-" + parent + "-01"}},
+			map[string]any{"request_id": "traced-1", "trace_id": trace, "parent_span_id": parent}},
+		{"a health check", http.MethodGet, "/healthz", "", http.Header{"X-Request-Id": {"probe-1"}}, nil},
+		{"a metrics scrape", http.MethodGet, "/metrics", in.Read, http.Header{"X-Request-Id": {"probe-2"}}, nil},
+	}
+	for _, tc := range tests {
+		call(h, tc.method, tc.path, tc.token, "", tc.header)
+	}
+	byID := map[string]map[string]any{}
+	for _, line := range jsonLines(t, logs.String()) {
+		if line["msg"] != "request" {
+			continue
+		}
+		id, _ := line["request_id"].(string)
+		if byID[id] != nil {
+			t.Errorf("request %s has two access lines", id)
+		}
+		byID[id] = line
+	}
+	for _, tc := range tests {
+		id := tc.header.Get("X-Request-Id")
+		line := byID[id]
+		switch {
+		case tc.want == nil && line != nil:
+			t.Errorf("%s: logged %v, want no access line", tc.name, line)
+		case tc.want != nil && line == nil:
+			t.Errorf("%s: no access line", tc.name)
+		}
+		if line == nil {
+			continue
+		}
+		for k, want := range tc.want {
+			if line[k] != want {
+				t.Errorf("%s: %s is %v, want %v", tc.name, k, line[k], want)
+			}
+		}
+		for _, k := range []string{"bytes", "took", "trace_id", "span_id"} {
+			if line[k] == nil {
+				t.Errorf("%s: the access line has no %s: %v", tc.name, k, line)
+			}
+		}
+	}
+	if got := logs.String(); strings.Contains(got, "secret-in-the-query") || strings.Contains(got, in.Read) {
+		t.Errorf("the access log has the query string or the token:\n%s", got)
+	}
+	// Only the access line names the caller's span.
+	if n := strings.Count(logs.String(), parent); n != 1 {
+		t.Errorf("the caller's span id is in %d lines, want the access line only:\n%s", n, logs.String())
+	}
+	// A failed probe is logged: a scraper with no token, on a private registry.
+	_, private, privateLogs := logged(t, "text", server.Config{AccessLog: true})
+	if rec := call(private, http.MethodGet, "/metrics", "", "", nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("an anonymous scrape of a private registry: %d", rec.Code)
+	}
+	if got := privateLogs.String(); !strings.Contains(got, `msg=request method=GET route=probe path=/metrics status=401`) {
+		t.Errorf("a refused scrape was not logged:\n%s", got)
+	}
+}
+
+// The lines of one request, its own and its access line, carry the same
+// ids, in both formats.
+func TestTheLinesOfOneRequestShareItsIDs(t *testing.T) {
+	t.Parallel()
+	for _, format := range []string{"text", "json"} {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+			in, h, logs := logged(t, format, server.Config{AccessLog: true})
+			rec := call(h, http.MethodPost, "/api/v1/tokens", in.Admin, `{"name":"shared","role":"read"}`, nil)
+			if rec.Code != http.StatusCreated {
+				t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+			}
+			id := rec.Header().Get("X-Request-Id")
+			lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
+			if len(lines) != 2 || !strings.Contains(lines[0], "token created") || !strings.Contains(lines[1], "request") {
+				t.Fatalf("want the request's own line, then its access line:\n%s", logs.String())
+			}
+			t.Logf("the lines of one request, as %s:\n%s", format, logs.String())
+			ids := regexp.MustCompile(`"?(request_id|trace_id|span_id)"?[=:]"?([0-9a-f]+)`)
+			first, second := ids.FindAllStringSubmatch(lines[0], -1), ids.FindAllStringSubmatch(lines[1], -1)
+			if len(first) != 3 || fmt.Sprint(first) != fmt.Sprint(second) {
+				t.Fatalf("the two lines have different ids:\n%v\n%v", first, second)
+			}
+			if first[0][2] != id {
+				t.Fatalf("request_id %s, but the answer named %s", first[0][2], id)
 			}
 		})
 	}

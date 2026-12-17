@@ -90,6 +90,9 @@ type Config struct {
 	// The default one refuses redirects that lead to local and private
 	// addresses; see mirror.Upstream.Client before replacing it.
 	UpstreamClient *http.Client
+	// AccessLog writes one line for each request when it has been answered
+	// (logging.go). Off, only what a request does is logged, as before.
+	AccessLog bool
 	// Now is the clock the server reads; nil means time.Now. Tests set it
 	// to move time: when a signed upload URL expires, how long an upstream
 	// "not found" is remembered.
@@ -555,6 +558,7 @@ func (s *Server) identify(next http.Handler) http.Handler {
 			s.fail(w, r, fmt.Errorf("look up the request's access token: %w", err))
 			return
 		}
+		noteTokenName(r.Context(), tok.Name)
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), identityKey{}, tok)))
 	})
 }

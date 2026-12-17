@@ -320,14 +320,14 @@ func TestAnswerFreedWarnsWithoutTheReason(t *testing.T) {
 	res := registry.GCResult{Blobs: 3, Bytes: 4096}
 
 	rec := httptest.NewRecorder()
-	s.answerFreed(rec, res, nil, gcWarning)
+	s.answerFreed(context.Background(), rec, res, nil, gcWarning)
 	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"blobs":3,"bytes":4096}` {
 		t.Fatalf("a clean run: status %d body %s; want the result alone, as before", rec.Code, rec.Body.String())
 	}
 
 	rec = httptest.NewRecorder()
 	failure := fmt.Errorf("%w: remove blob abc: unlink /srv/registry/blobs/sha256/ab/abc: permission denied", registry.ErrBlobsNotFreed)
-	s.answerFreed(rec, res, failure, gcWarning)
+	s.answerFreed(context.Background(), rec, res, failure, gcWarning)
 	var out struct {
 		Blobs   int    `json:"blobs"`
 		Bytes   int64  `json:"bytes"`
@@ -360,7 +360,7 @@ func TestFilesThatCouldNotBeRemovedAreEachLogged(t *testing.T) {
 		errors.New("remove blob bbbb: permission denied"),
 	}}
 	rec := httptest.NewRecorder()
-	s.answerFreed(rec, registry.GCResult{}, stuck, gcWarning)
+	s.answerFreed(context.Background(), rec, registry.GCResult{}, stuck, gcWarning)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"blobs":0`) || !strings.Contains(rec.Body.String(), `"warning"`) {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
 	}

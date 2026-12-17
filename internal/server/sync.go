@@ -217,7 +217,7 @@ func (y *syncer) startDue() {
 	follows, err := y.s.reg.Follows(y.ctx)
 	if err != nil {
 		if y.ctx.Err() == nil {
-			y.s.log.Error("sync: could not read the follow list", "error", err)
+			y.s.log.ErrorContext(y.ctx, "sync: could not read the follow list", "error", err)
 		}
 		return
 	}
@@ -246,7 +246,7 @@ func (y *syncer) start(key string) (*syncJob, error) {
 	// On the server's lifetime: a check outlives the request that asked
 	// for it, and is stopped by Shutdown.
 	go func() {
-		job.result = y.run(key)
+		job.result = y.run(y.ctx, key)
 		y.end(func() {
 			delete(y.jobs, key)
 			close(job.done)
@@ -255,8 +255,9 @@ func (y *syncer) start(key string) (*syncJob, error) {
 	return job, nil
 }
 
-// run waits for a turn and checks the repository with key key.
-func (y *syncer) run(key string) syncResult {
+// run waits for a turn and checks the repository with key key. ctx is the
+// server's lifetime, with what the check's log lines carry.
+func (y *syncer) run(ctx context.Context, key string) syncResult {
 	typ, name := registry.SplitRepoKey(key)
 	res := syncResult{Name: name, Type: typ}
 	if typ == registry.TypeModel {
@@ -275,7 +276,7 @@ func (y *syncer) run(key string) syncResult {
 	}
 	res.CheckedAt = y.s.now()
 	started := time.Now() // a duration is real time, not the server's clock
-	refs, err := y.check(key)
+	refs, err := y.check(ctx, key)
 	res.Refs, res.Changed, res.DownloadedBytes = refs.Refs, refs.Changed(), refs.DownloadedBytes
 	if y.ctx.Err() != nil {
 		// The server stopped under it. Nothing is recorded: the check did
@@ -289,11 +290,11 @@ func (y *syncer) run(key string) syncResult {
 	}
 	failed := causeNone
 	if err != nil {
-		res.Error, failed = y.failure(key, err)
+		res.Error, failed = y.failure(ctx, key, err)
 	}
 	for _, r := range res.Refs {
 		if r.Outcome == mirror.RefTagMoved || r.Outcome == mirror.RefConflict || r.Outcome == mirror.RefHeld {
-			y.s.log.Warn("sync: a ref was left as it is", "repo", key, "ref", r.Name, "outcome", r.Outcome, "detail", r.Detail)
+			y.s.log.WarnContext(ctx, "sync: a ref was left as it is", "repo", key, "ref", r.Name, "outcome", r.Outcome, "detail", r.Detail)
 		}
 	}
 	m := &y.s.m
@@ -305,10 +306,10 @@ func (y *syncer) run(key string) syncResult {
 		m.syncFailures.With(syncOutcome(failed)).Inc()
 	}
 	m.syncBytes.Add(res.DownloadedBytes)
-	if err := y.s.reg.RecordSync(y.ctx, key, registry.SyncRecord{At: res.CheckedAt, Changed: res.Changed, Error: res.Error}); err != nil {
-		y.s.log.Error("sync: could not record how the check went", "repo", key, "error", err)
+	if err := y.s.reg.RecordSync(ctx, key, registry.SyncRecord{At: res.CheckedAt, Changed: res.Changed, Error: res.Error}); err != nil {
+		y.s.log.ErrorContext(ctx, "sync: could not record how the check went", "repo", key, "error", err)
 	}
-	y.s.log.Info("followed repository checked", "repo", key, "changed", res.Changed, "failed", res.Error != "",
+	y.s.log.InfoContext(ctx, "followed repository checked", "repo", key, "changed", res.Changed, "failed", res.Error != "",
 		"downloaded_bytes", res.DownloadedBytes, "took", time.Since(started).Round(time.Millisecond))
 	return res
 }
@@ -317,26 +318,26 @@ func (y *syncer) run(key string) syncResult {
 // key key and mirrors what has moved. The error is the check's failure: the
 // upstream could not be asked, a ref failed, or the followed branch is not
 // upstream any more.
-func (y *syncer) check(key string) (mirror.RefsResult, error) {
-	f, err := y.s.reg.GetFollow(y.ctx, key)
+func (y *syncer) check(ctx context.Context, key string) (mirror.RefsResult, error) {
+	f, err := y.s.reg.GetFollow(ctx, key)
 	if err != nil {
 		return mirror.RefsResult{}, err
 	}
 	up := y.s.upstreams
-	listed, err := mirror.ListRefsFrom(y.ctx, up, key, y.listings)
+	listed, err := mirror.ListRefsFrom(ctx, up, key, y.listings)
 	if err != nil {
 		// The upstream the repository comes from could not be asked, and no
 		// other is: the check fails, and each followed ref is reported held.
 		var owner *mirror.OwnerError
 		if errors.As(err, &owner) {
-			held, heldErr := mirror.HeldRefs(y.ctx, y.s.reg, key, f.Spec(), owner)
+			held, heldErr := mirror.HeldRefs(ctx, y.s.reg, key, f.Spec(), owner)
 			return mirror.RefsResult{Repo: key, Refs: held}, errors.Join(err, heldErr)
 		}
 		return mirror.RefsResult{}, err
 	}
-	res, err := mirror.MirrorRefsFrom(y.ctx, up, y.s.reg, key, f.Spec(), listed, mirror.Options{
+	res, err := mirror.MirrorRefsFrom(ctx, up, y.s.reg, key, f.Spec(), listed, mirror.Options{
 		Concurrency: syncFileConcurrency, FileSlot: y.files, ListingSlot: y.listings,
-		Describe: y.describe, Rebound: y.s.rebound,
+		Describe: y.describe, Rebound: func(b mirror.Rebinding) { y.s.rebound(ctx, b) },
 	})
 	if err != nil {
 		return res, err
@@ -376,9 +377,9 @@ func (y *syncer) describe(err error) string {
 // failure logs a failed check and returns what is recorded against the
 // repository and its cause. A failure of the registry's own is logged in
 // full and recorded as no more than that.
-func (y *syncer) failure(key string, err error) (msg string, c cause) {
+func (y *syncer) failure(ctx context.Context, key string, err error) (msg string, c cause) {
 	c = syncCause(err)
-	y.s.log.Log(y.ctx, c.level(), "sync failed", "repo", key, "cause", syncOutcome(c), "error", err)
+	y.s.log.Log(ctx, c.level(), "sync failed", "repo", key, "cause", syncOutcome(c), "error", err)
 	if c == causeLocal {
 		return syncFailedLocally, c
 	}
@@ -527,7 +528,7 @@ func (s *Server) apiFollow(typ registry.RepoType) http.HandlerFunc {
 			s.fail(w, r, err)
 			return
 		}
-		s.log.Info("repository followed", "repo", key, "branch", f.Branch, "all_refs", f.AllRefs)
+		s.log.InfoContext(r.Context(), "repository followed", "repo", key, "branch", f.Branch, "all_refs", f.AllRefs)
 		writeJSON(w, http.StatusOK, s.followEntry(f))
 	}
 }
@@ -539,7 +540,7 @@ func (s *Server) apiUnfollow(typ registry.RepoType) http.HandlerFunc {
 			s.fail(w, r, err)
 			return
 		}
-		s.log.Info("repository no longer followed", "repo", key)
+		s.log.InfoContext(r.Context(), "repository no longer followed", "repo", key)
 		w.WriteHeader(http.StatusNoContent)
 	}
 }
@@ -611,6 +612,6 @@ func (s *Server) apiSyncAll(w http.ResponseWriter, r *http.Request) {
 		}
 		queued = append(queued, f.Key())
 	}
-	s.log.Info("sync of every followed repository asked for", "repos", len(queued))
+	s.log.InfoContext(r.Context(), "sync of every followed repository asked for", "repos", len(queued))
 	writeJSON(w, http.StatusAccepted, map[string]any{"queued": queued})
 }

@@ -15,10 +15,15 @@ linters:
     - nilerr
     - noctx # outgoing requests carry a context, so they can be cancelled
     - rowserrcheck
+    - sloglint # a log line written where a context is at hand is written with it
     - sqlclosecheck
     - unconvert
     - usestdlibvars
   settings:
+    sloglint:
+      # A line logged with a context carries the ids of the request or job
+      # it belongs to (internal/server/logging.go).
+      context: scope
     errcheck:
       exclude-functions:
         # Writes to the terminal and to in-memory hashers. There is nothing

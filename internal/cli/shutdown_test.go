@@ -155,7 +155,7 @@ func TestServeStopsItsOwnWorkBeforeTheRegistryCloses(t *testing.T) { //nolint:pa
 	if err != nil {
 		t.Fatal(err)
 	}
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	log := slog.New(slog.DiscardHandler)
 	handler := server.New(reg, server.Config{AnonymousRead: true, Upstream: hubURL, PullThrough: true, Logger: log})
 	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {

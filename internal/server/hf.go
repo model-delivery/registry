@@ -560,7 +560,7 @@ func (s *Server) hfResolve(w http.ResponseWriter, r *http.Request, repo, rev, fi
 	}
 	defer func() { _ = content.Close() }()
 	if size != f.Size {
-		s.log.Error("stored blob has the wrong size", "repo", repo, "path", filePath, "sha256", f.SHA256, "want", f.Size, "got", size)
+		s.log.ErrorContext(r.Context(), "stored blob has the wrong size", "repo", repo, "path", filePath, "sha256", f.SHA256, "want", f.Size, "got", size)
 		hfError(w, http.StatusInternalServerError, "the stored content for this file is damaged; the registry's administrator can find every such file with `modelctl verify`")
 		return
 	}
@@ -580,9 +580,9 @@ func (s *Server) hfResolve(w http.ResponseWriter, r *http.Request, repo, rev, fi
 func (s *Server) storedContentFailed(w http.ResponseWriter, r *http.Request, err error, repo, filePath, digest string) {
 	switch {
 	case r.Context().Err() != nil:
-		s.log.Debug("the client went away before its download began", "repo", repo, "path", filePath, "error", err)
+		s.log.DebugContext(r.Context(), "the client went away before its download began", "repo", repo, "path", filePath, "error", err)
 	case errors.Is(err, blob.ErrNotFound):
-		s.log.Error("stored file is missing its blob", "repo", repo, "path", filePath, "sha256", digest, "error", err)
+		s.log.ErrorContext(r.Context(), "stored file is missing its blob", "repo", repo, "path", filePath, "sha256", digest, "error", err)
 		hfError(w, http.StatusInternalServerError, "the stored content for this file is missing; the registry's administrator can find every such file with `modelctl verify`")
 	default:
 		s.hfFail(w, r, err)

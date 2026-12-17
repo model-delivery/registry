@@ -27,12 +27,12 @@ func (s *Server) apiBackupNow(w http.ResponseWriter, r *http.Request) {
 		s.failBackup(w, r, err)
 		return
 	}
-	s.log.Info("metadata backup stored", "name", res.Backup.Name, "bytes", res.Backup.Size,
+	s.log.InfoContext(r.Context(), "metadata backup stored", "name", res.Backup.Name, "bytes", res.Backup.Size,
 		"repos", res.Contents.Repos, "revisions", res.Contents.Revisions, "via", "api")
 	out := map[string]any{"backup": res.Backup, "contents": res.Contents}
 	if res.PruneErr != nil {
 		// The backup exists, so this is a success with something to add.
-		s.log.Warn("old metadata backups could not be removed", "keep", s.cfg.BackupKeep, "error", res.PruneErr)
+		s.log.WarnContext(r.Context(), "old metadata backups could not be removed", "keep", s.cfg.BackupKeep, "error", res.PruneErr)
 		out["warning"] = pruneWarning
 	}
 	writeJSON(w, http.StatusCreated, out)
@@ -62,7 +62,7 @@ func (s *Server) apiSnapshot(w http.ResponseWriter, r *http.Request) {
 	h.Set("Content-Disposition", `attachment; filename="`+registry.BackupName(s.now())+`"`)
 	h.Set("Content-Length", strconv.FormatInt(info.Size, 10))
 	h.Set("Cache-Control", "no-store")
-	s.log.Info("metadata snapshot downloaded", "bytes", info.Size, "repos", info.Repos, "revisions", info.Revisions)
+	s.log.InfoContext(r.Context(), "metadata snapshot downloaded", "bytes", info.Size, "repos", info.Repos, "revisions", info.Revisions)
 	http.ServeContent(w, r, "", time.Time{}, snapshot)
 }
 

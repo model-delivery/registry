@@ -101,12 +101,12 @@ func TestDistrustIsBoundedAndFailsSafe(t *testing.T) {
 		return registry.File{Path: "weights.bin", LFS: true, SHA256: fmt.Sprintf("%064d", i)}
 	}
 
-	p.distrust(registry.Commit{Repo: "acme/tiny"}, lfs(0), failed)
+	p.distrust(context.Background(), registry.Commit{Repo: "acme/tiny"}, lfs(0), failed)
 	if !p.distrusts(lfs(0).ETag()) || p.distrusts(lfs(1).ETag()) {
 		t.Fatal("one failed file: it should be distrusted, and no other")
 	}
 	for i := 1; i <= maxDistrusted; i++ {
-		p.distrust(registry.Commit{Repo: "acme/tiny"}, lfs(i), failed)
+		p.distrust(context.Background(), registry.Commit{Repo: "acme/tiny"}, lfs(i), failed)
 	}
 	p.mu.Lock()
 	kept := len(p.distrusted)

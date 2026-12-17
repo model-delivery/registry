@@ -162,7 +162,7 @@ func (s *Server) apiCommit(typ registry.RepoType) http.HandlerFunc {
 			return
 		}
 		s.m.commits.With(sourcePush).Inc()
-		s.log.Info("revision recorded", "repo", c.Key(), "sha", c.SHA, "branch", req.Branch)
+		s.log.InfoContext(r.Context(), "revision recorded", "repo", c.Key(), "sha", c.SHA, "branch", req.Branch)
 		writeJSON(w, http.StatusCreated, c)
 	}
 }
@@ -191,10 +191,10 @@ const (
 // answerFreed reports res, with the warning if notFreed says some blobs
 // could not be removed. The failure is the operator's to look into, so it
 // is logged in full and not described to the caller.
-func (s *Server) answerFreed(w http.ResponseWriter, res registry.GCResult, notFreed error, warning string) {
+func (s *Server) answerFreed(ctx context.Context, w http.ResponseWriter, res registry.GCResult, notFreed error, warning string) {
 	out := freed{GCResult: res}
 	if notFreed != nil {
-		s.logNotFreed(notFreed)
+		s.logNotFreed(ctx, notFreed)
 		out.Warning = warning
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -203,14 +203,14 @@ func (s *Server) answerFreed(w http.ResponseWriter, res registry.GCResult, notFr
 // logNotFreed logs why stored files could not be removed: one line for
 // each file, naming it by its digest, so that none is hidden behind the
 // first. attrs are added to every line.
-func (s *Server) logNotFreed(notFreed error, attrs ...any) {
+func (s *Server) logNotFreed(ctx context.Context, notFreed error, attrs ...any) {
 	var each *registry.NotFreedError
 	if !errors.As(notFreed, &each) {
-		s.log.Warn("stored files could not be removed", append(attrs, "error", notFreed)...)
+		s.log.WarnContext(ctx, "stored files could not be removed", append(attrs, "error", notFreed)...)
 		return
 	}
 	for _, failure := range each.Failures {
-		s.log.Warn("stored files could not be removed", append(attrs[:len(attrs):len(attrs)], "error", failure)...)
+		s.log.WarnContext(ctx, "stored files could not be removed", append(attrs[:len(attrs):len(attrs)], "error", failure)...)
 	}
 }
 
@@ -225,8 +225,8 @@ func (s *Server) apiDeleteRepo(typ registry.RepoType) http.HandlerFunc {
 			s.fail(w, r, err)
 			return
 		}
-		s.log.Info("repository deleted", "repo", repo, "blobs_freed", res.Blobs, "bytes_freed", res.Bytes)
-		s.answerFreed(w, res, err, deleteWarning)
+		s.log.InfoContext(r.Context(), "repository deleted", "repo", repo, "blobs_freed", res.Blobs, "bytes_freed", res.Bytes)
+		s.answerFreed(r.Context(), w, res, err, deleteWarning)
 	}
 }
 
@@ -236,7 +236,7 @@ func (s *Server) apiStatBlob(w http.ResponseWriter, r *http.Request) {
 	info, ok, err := s.reg.TouchBlob(r.Context(), r.PathValue("sha256"))
 	if err != nil {
 		// A HEAD answer has no body to explain itself in; the log does.
-		s.log.Error("request failed", "method", r.Method, "path", r.URL.Path, "error", err)
+		s.log.ErrorContext(r.Context(), "request failed", "method", r.Method, "path", r.URL.Path, "error", err)
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
@@ -346,19 +346,19 @@ func (s *Server) mirror(w http.ResponseWriter, r *http.Request, rebind bool) {
 	// The last event Execute sends on success is the "done" line.
 	s.m.mirrorsStarted.Inc()
 	res, err := plan.ExecuteWith(r.Context(), s.reg, mirror.Options{
-		Concurrency: mirror.DefaultConcurrency, Progress: func(e mirror.Event) { events <- e }, Rebound: s.rebound,
+		Concurrency: mirror.DefaultConcurrency, Progress: func(e mirror.Event) { events <- e }, Rebound: func(b mirror.Rebinding) { s.rebound(r.Context(), b) },
 	})
 	close(events)
 	<-done
 	if err != nil {
 		s.m.mirrors.With(outcomeFailed).Inc()
-		emit(mirror.Event{Event: mirror.EventError, Error: s.mirrorFailure(plan.Repo, plan.Info.SHA, err)})
+		emit(mirror.Event{Event: mirror.EventError, Error: s.mirrorFailure(r.Context(), plan.Repo, plan.Info.SHA, err)})
 		return
 	}
 	s.m.mirrors.With(outcomeSucceeded).Inc()
 	s.m.mirrorBytes.Add(res.DownloadedBytes)
 	s.m.commits.With(sourceMirror).Inc()
-	s.log.Info("mirror complete", "repo", res.Repo, "sha", res.SHA, "files", res.Files, "upstream", plan.UpstreamPosition(),
+	s.log.InfoContext(r.Context(), "mirror complete", "repo", res.Repo, "sha", res.SHA, "files", res.Files, "upstream", plan.UpstreamPosition(),
 		"downloaded_bytes", res.DownloadedBytes, "reused_bytes", res.ReusedBytes, "took", s.now().Sub(started).Round(time.Millisecond))
 }
 
@@ -412,14 +412,14 @@ func (s *Server) mirrorAllRefs(w http.ResponseWriter, r *http.Request, up *mirro
 	res, err := mirror.MirrorRefsFrom(r.Context(), up, s.reg, key, registry.FollowSpec{AllRefs: true}, listed, mirror.Options{
 		Concurrency: mirror.DefaultConcurrency,
 		Progress:    func(e mirror.Event) { events <- e },
-		Describe:    func(err error) string { return s.mirrorFailure(key, "", err) },
-		Rebound:     s.rebound,
+		Describe:    func(err error) string { return s.mirrorFailure(r.Context(), key, "", err) },
+		Rebound:     func(b mirror.Rebinding) { s.rebound(r.Context(), b) },
 	})
 	close(events)
 	<-done
 	if err != nil {
 		s.m.mirrors.With(outcomeFailed).Inc()
-		emit(mirror.Event{Event: mirror.EventError, Error: s.mirrorFailure(key, "", err)})
+		emit(mirror.Event{Event: mirror.EventError, Error: s.mirrorFailure(r.Context(), key, "", err)})
 		return
 	}
 	outcome := outcomeSucceeded
@@ -431,7 +431,7 @@ func (s *Server) mirrorAllRefs(w http.ResponseWriter, r *http.Request, up *mirro
 	if res.Changed() {
 		s.m.commits.With(sourceMirror).Inc()
 	}
-	s.log.Info("mirror of every ref complete", "repo", key, "upstream", listed.From, "refs", len(res.Refs), "failed", len(res.Failed()),
+	s.log.InfoContext(r.Context(), "mirror of every ref complete", "repo", key, "upstream", listed.From, "refs", len(res.Refs), "failed", len(res.Failed()),
 		"downloaded_bytes", res.DownloadedBytes, "reused_bytes", res.ReusedBytes, "took", s.now().Sub(started).Round(time.Millisecond))
 	emit(res.DoneEvent())
 }
@@ -455,17 +455,17 @@ func upstreamFailure(err error) error {
 // registry's own (its disk, its database) is logged in full and described
 // no further, and anything else (the upstream's doing, or the request's)
 // is passed on with its reason.
-func (s *Server) mirrorFailure(repo, sha string, err error) string {
+func (s *Server) mirrorFailure(ctx context.Context, repo, sha string, err error) string {
 	switch classify(err) {
 	case causeLocal:
-		s.log.Error("mirror failed", "repo", repo, "sha", sha, "error", err)
+		s.log.ErrorContext(ctx, "mirror failed", "repo", repo, "sha", sha, "error", err)
 		return mirrorFailedLocally
 	case causeUpstream, causeVerification:
-		s.log.Warn("mirror failed", "repo", repo, "sha", sha, "error", err)
+		s.log.WarnContext(ctx, "mirror failed", "repo", repo, "sha", sha, "error", err)
 		return "mirror failed: " + err.Error()
 	}
 	// The request's doing, or a request given up on: still worth a warning.
-	s.log.Warn("mirror failed", "repo", repo, "sha", sha, "error", err)
+	s.log.WarnContext(ctx, "mirror failed", "repo", repo, "sha", sha, "error", err)
 	return err.Error()
 }
 
@@ -501,8 +501,8 @@ func (s *Server) apiGC(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	s.log.Info("garbage collected", "blobs_freed", res.Blobs, "bytes_freed", res.Bytes)
-	s.answerFreed(w, res, err, gcWarning)
+	s.log.InfoContext(r.Context(), "garbage collected", "blobs_freed", res.Blobs, "bytes_freed", res.Bytes)
+	s.answerFreed(r.Context(), w, res, err, gcWarning)
 }
 
 // The lines of a verify run's progress, in the order they are sent: one
@@ -538,7 +538,7 @@ func (s *Server) apiVerify(w http.ResponseWriter, r *http.Request) {
 	started := s.now()
 	res, err := s.reg.Verify(r.Context(), func(c registry.BlobCheck) {
 		if c.Status != registry.BlobOK {
-			s.log.Warn("stored file failed verification", "sha256", c.SHA256, "status", c.Status, "detail", c.Detail, "repos", c.Repos)
+			s.log.WarnContext(r.Context(), "stored file failed verification", "sha256", c.SHA256, "status", c.Status, "detail", c.Detail, "repos", c.Repos)
 		}
 		emit(struct {
 			Event string `json:"event"`
@@ -546,7 +546,7 @@ func (s *Server) apiVerify(w http.ResponseWriter, r *http.Request) {
 		}{verifyBlob, c})
 	})
 	if err != nil {
-		s.log.Warn("verify did not finish", "checked", res.Blobs, "error", err)
+		s.log.WarnContext(r.Context(), "verify did not finish", "checked", res.Blobs, "error", err)
 		msg := "the check did not finish: " + err.Error()
 		if classify(err) == causeLocal {
 			msg = "the check did not finish; the server's log has the reason"
@@ -554,7 +554,7 @@ func (s *Server) apiVerify(w http.ResponseWriter, r *http.Request) {
 		emit(map[string]any{"event": verifyError, "error": msg})
 		return
 	}
-	s.log.Info("verify complete", "blobs", res.Blobs, "bytes", res.Bytes, "failed", res.Failed, "took", s.now().Sub(started).Round(time.Millisecond))
+	s.log.InfoContext(r.Context(), "verify complete", "blobs", res.Blobs, "bytes", res.Bytes, "failed", res.Failed, "took", s.now().Sub(started).Round(time.Millisecond))
 	emit(struct {
 		Event string `json:"event"`
 		registry.VerifyResult
@@ -583,7 +583,7 @@ func (s *Server) apiCreateToken(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	s.log.Info("token created", "name", req.Name, "role", req.Role)
+	s.log.InfoContext(r.Context(), "token created", "name", req.Name, "role", req.Role)
 	writeJSON(w, http.StatusCreated, map[string]string{"name": req.Name, "role": string(req.Role), "token": secret})
 }
 
@@ -592,6 +592,6 @@ func (s *Server) apiRevokeToken(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	s.log.Info("token revoked", "name", r.PathValue("name"))
+	s.log.InfoContext(r.Context(), "token revoked", "name", r.PathValue("name"))
 	w.WriteHeader(http.StatusNoContent)
 }

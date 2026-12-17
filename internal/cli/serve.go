@@ -281,7 +281,7 @@ func serve(ctx context.Context, srv *http.Server, ln net.Listener, handler *serv
 	select {
 	case failed = <-serveErr: // the listener failed; stop the rest all the same
 	case <-ctx.Done():
-		log.Info("shutting down; waiting for transfers in flight")
+		log.InfoContext(ctx, "shutting down; waiting for transfers in flight")
 	}
 	stop()
 
@@ -293,10 +293,10 @@ func serve(ctx context.Context, srv *http.Server, ln net.Listener, handler *serv
 	httpStopped := make(chan error, 1)
 	go func() { httpStopped <- srv.Shutdown(deadline) }()
 	if err := handler.Shutdown(deadline); err != nil {
-		log.Warn("stopped waiting for pull-through fetches and syncs", "error", err)
+		log.WarnContext(ctx, "stopped waiting for pull-through fetches and syncs", "error", err)
 	}
 	if err := <-httpStopped; errors.Is(err, context.DeadlineExceeded) {
-		log.Warn("the grace period is over; cutting off the requests still in flight", "grace", limits.grace.String())
+		log.WarnContext(ctx, "the grace period is over; cutting off the requests still in flight", "grace", limits.grace.String())
 	} else if err != nil && failed == nil {
 		failed = err
 	}
@@ -306,13 +306,13 @@ func serve(ctx context.Context, srv *http.Server, ln net.Listener, handler *serv
 	select {
 	case <-inFlight.stopped():
 	case <-time.After(limits.final):
-		log.Error("a request handler did not return after it was cancelled; the registry is closed while it may still be using it",
+		log.ErrorContext(ctx, "a request handler did not return after it was cancelled; the registry is closed while it may still be using it",
 			"running", inFlight.count(), "waited", limits.final.String())
 	}
 	select {
 	case <-backgroundDone:
 	case <-deadline.Done():
-		log.Warn("stopped waiting for a scheduled backup that was still running")
+		log.WarnContext(ctx, "stopped waiting for a scheduled backup that was still running")
 	}
 	return failed
 }
@@ -623,13 +623,13 @@ func runBackups(ctx context.Context, reg *registry.Registry, tick <-chan time.Ti
 		case <-tick:
 			res, err := reg.Backup(ctx, keep)
 			if err != nil {
-				log.Error("scheduled metadata backup failed", "error", err)
+				log.ErrorContext(ctx, "scheduled metadata backup failed", "error", err)
 				continue
 			}
-			log.Info("metadata backup stored", "name", res.Backup.Name, "bytes", res.Backup.Size,
+			log.InfoContext(ctx, "metadata backup stored", "name", res.Backup.Name, "bytes", res.Backup.Size,
 				"repos", res.Contents.Repos, "revisions", res.Contents.Revisions)
 			if res.PruneErr != nil {
-				log.Warn("the backup was stored, but old backups beyond the number to keep could not be removed", "keep", keep, "error", res.PruneErr)
+				log.WarnContext(ctx, "the backup was stored, but old backups beyond the number to keep could not be removed", "keep", keep, "error", res.PruneErr)
 			}
 		}
 	}

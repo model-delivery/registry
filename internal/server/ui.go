@@ -126,7 +126,7 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, page
 		Host: baseURL(r), Flash: notices[r.URL.Query().Get("notice")], Now: s.now(), Data: data,
 	})
 	if err != nil {
-		s.log.Error("render page", "page", page, "error", err)
+		s.log.ErrorContext(r.Context(), "render page", "page", page, "error", err)
 	}
 }
 
@@ -237,13 +237,13 @@ func (s *Server) uiDeleteRepo(typ registry.RepoType) http.HandlerFunc {
 		notice := noticeDeleted
 		switch {
 		case errors.Is(err, registry.ErrBlobsNotFreed):
-			s.logNotFreed(err, "repo", key)
+			s.logNotFreed(r.Context(), err, "repo", key)
 			notice = noticeDeletedPartly
 		case err != nil:
 			s.uiError(w, r, err)
 			return
 		}
-		s.log.Info("repository deleted", "repo", key, "blobs_freed", res.Blobs, "bytes_freed", res.Bytes, "via", "ui")
+		s.log.InfoContext(r.Context(), "repository deleted", "repo", key, "blobs_freed", res.Blobs, "bytes_freed", res.Bytes, "via", "ui")
 		http.Redirect(w, r, "/?notice="+notice, http.StatusSeeOther)
 	}
 }
@@ -301,7 +301,7 @@ func (s *Server) uiError(w http.ResponseWriter, r *http.Request, err error) {
 	status, _ := c.status(err)
 	msg := err.Error()
 	if c == causeLocal {
-		s.log.Error("ui request failed", "path", r.URL.Path, "error", err)
+		s.log.ErrorContext(r.Context(), "ui request failed", "path", r.URL.Path, "error", err)
 		msg = "Something went wrong on the server. The log has the details."
 	}
 	if status == http.StatusNotFound {

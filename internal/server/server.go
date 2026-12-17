@@ -143,6 +143,9 @@ func New(reg *registry.Registry, cfg Config) *Server {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.New(slog.DiscardHandler)
 	}
+	// Lines logged with a request's or a job's context carry its ids
+	// (logging.go).
+	cfg.Logger = withContextIDs(cfg.Logger)
 	if cfg.Upstream == "" {
 		cfg.Upstream = mirror.DefaultEndpoint
 	}
@@ -481,7 +484,7 @@ func (s *Server) warnOutOfScope(ctx context.Context) {
 	}
 	repos, err := s.reg.ListRepos(ctx)
 	if err != nil {
-		s.log.Error("could not check the repositories against the upstreams' scopes", "err", err)
+		s.log.ErrorContext(ctx, "could not check the repositories against the upstreams' scopes", "error", err)
 		return
 	}
 	var names []string
@@ -494,14 +497,14 @@ func (s *Server) warnOutOfScope(ctx context.Context) {
 		return
 	}
 	shown := names[:min(len(names), outOfScopeShown)]
-	s.log.Warn("repositories come from an upstream whose scope does not cover them; nothing is asked about their branches, tags or listings until each is moved with modelctl mirror --rebind, or the scope is changed",
+	s.log.WarnContext(ctx, "repositories come from an upstream whose scope does not cover them; nothing is asked about their branches, tags or listings until each is moved with modelctl mirror --rebind, or the scope is changed",
 		"count", len(names), "repos", strings.Join(shown, ","), "more", len(names)-len(shown))
 }
 
 // rebound logs that a mirror or a sync bound a repository to another
 // upstream than the one it was recorded from.
-func (s *Server) rebound(b mirror.Rebinding) {
-	s.log.Info("repository now comes from another upstream", "repo", b.Repo, "from", kit.RedactPasswords(b.From), "to", kit.RedactPasswords(b.To))
+func (s *Server) rebound(ctx context.Context, b mirror.Rebinding) {
+	s.log.InfoContext(ctx, "repository now comes from another upstream", "repo", b.Repo, "from", kit.RedactPasswords(b.From), "to", kit.RedactPasswords(b.To))
 }
 
 // isHTTPS reports whether the client reached the server over HTTPS, either
@@ -567,7 +570,7 @@ func (s *Server) identity(r *http.Request) registry.Token {
 		// test does. A lookup that fails here grants nothing.
 		var err error
 		if tok, _, err = s.reg.Authenticate(r.Context(), presentedToken(r)); err != nil {
-			s.log.Error("look up the request's access token", "error", err)
+			s.log.ErrorContext(r.Context(), "look up the request's access token", "error", err)
 			return registry.Token{}
 		}
 	}
@@ -834,7 +837,7 @@ func (s *Server) failure(w http.ResponseWriter, r *http.Request, err error) (sta
 	status, code = c.status(err)
 	msg = err.Error()
 	if c == causeLocal {
-		s.log.Error("request failed", "method", r.Method, "path", r.URL.Path, "error", err)
+		s.log.ErrorContext(r.Context(), "request failed", "method", r.Method, "path", r.URL.Path, "error", err)
 		msg = internalErrorMessage
 	}
 	if c == causeBusy || c == causeStopping {

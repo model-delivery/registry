@@ -162,8 +162,9 @@ type pullJob[T any] struct {
 	// is off.
 	tail *blob.Tail
 	// ended, when set, is called with the job's error once its work is
-	// over, before anyone waiting on done is released.
-	ended func(err error)
+	// over, before anyone waiting on done is released. ctx is for its log
+	// lines.
+	ended func(ctx context.Context, err error)
 	// started and finished, when set, count the job: started when it is
 	// taken on, which a request that joins an existing job does not do
 	// again, and finished with how it ended.
@@ -271,7 +272,7 @@ func joinJob[T any](p *puller, jobs map[string]*pullJob[T], pool chan struct{}, 
 			return err
 		})
 		if job.ended != nil {
-			job.ended(job.err)
+			job.ended(p.ctx, job.err)
 		}
 		if job.finished != nil {
 			job.finished(job.err)
@@ -382,7 +383,7 @@ func (p *puller) ensure(ctx context.Context, repo, rev string) (string, error) {
 				p.mu.Unlock()
 				return "", err
 			}
-			p.log.Warn("pull-through could not resolve upstream", "repo", repo, "revision", rev, "error", err)
+			p.log.WarnContext(ctx, "pull-through could not resolve upstream", "repo", repo, "revision", rev, "error", err)
 			return "", err
 		}
 		// The upstream answers with its canonical id, which differs from
@@ -406,11 +407,11 @@ func (p *puller) ensure(ctx context.Context, repo, rev string) (string, error) {
 			}
 		}
 		if err != nil {
-			p.log.Warn("pull-through could not record the revision", "repo", plan.Repo, "sha", plan.Info.SHA, "error", err)
+			p.log.WarnContext(ctx, "pull-through could not record the revision", "repo", plan.Repo, "sha", plan.Info.SHA, "error", err)
 			return "", err
 		}
 		p.m.recorded.Inc()
-		p.log.Info("pull-through recorded a revision; its files are fetched on demand", "repo", c.Key(), "revision", rev,
+		p.log.InfoContext(ctx, "pull-through recorded a revision; its files are fetched on demand", "repo", c.Key(), "revision", rev,
 			"sha", c.SHA, "files", len(plan.Entries), "bytes", plan.Bytes(), "upstream", plan.UpstreamPosition())
 		return c.Key(), nil
 	})
@@ -437,7 +438,7 @@ func (p *puller) underHeldName(ctx context.Context, repo, canonical, rev string)
 			return c.Key(), true, nil
 		}
 	}
-	p.log.Info("pull-through did not fetch a revision: the upstream names the repository differently, the registry already holds it under that name, and pull-through does not add to a repository it holds under another name",
+	p.log.InfoContext(ctx, "pull-through did not fetch a revision: the upstream names the repository differently, the registry already holds it under that name, and pull-through does not add to a repository it holds under another name",
 		"repo", repo, "canonical", canonical, "revision", rev)
 	return "", true, fmt.Errorf("%w: %s is named %s upstream, which the registry already holds; pull-through does not add to it under another name",
 		mirror.ErrUpstreamNotFound, repo, canonical)
@@ -473,12 +474,12 @@ func (p *puller) fetchFile(ctx context.Context, c registry.Commit, f registry.Fi
 	job.finished = func(err error) { p.m.fetches.With(pullOutcome(err, false)).Inc() }
 	if p.stream {
 		job.tail = blob.NewTail()
-		job.ended = func(err error) {
+		job.ended = func(ctx context.Context, err error) {
 			// The tail ends first, so no unverified byte is handed out after
 			// this; then the file is distrusted, before anyone waiting on the
 			// job, or a request that comes after it, is answered.
 			if job.tail.End() && err != nil {
-				p.distrust(c, f, err)
+				p.distrust(ctx, c, f, err)
 			}
 		}
 	}
@@ -486,13 +487,13 @@ func (p *puller) fetchFile(ctx context.Context, c registry.Commit, f registry.Fi
 		started := p.now()
 		downloaded, err := mirror.FetchFileFrom(ctx, p.upstreams, p.reg, c, f, job.tail)
 		if err != nil {
-			p.log.Warn("pull-through could not fetch a file", "repo", c.Key(), "sha", c.SHA, "path", f.Path, "error", err)
+			p.log.WarnContext(ctx, "pull-through could not fetch a file", "repo", c.Key(), "sha", c.SHA, "path", f.Path, "error", err)
 			return struct{}{}, err
 		}
 		if downloaded {
 			p.m.fetchedBytes.Add(f.Size)
 		}
-		p.log.Info("pull-through fetched a file", "repo", c.Key(), "sha", c.SHA, "path", f.Path, "bytes", f.Size,
+		p.log.InfoContext(ctx, "pull-through fetched a file", "repo", c.Key(), "sha", c.SHA, "path", f.Path, "bytes", f.Size,
 			"took", p.now().Sub(started).Round(time.Millisecond))
 		return struct{}{}, nil
 	})
@@ -512,7 +513,7 @@ func (p *puller) fetchFile(ctx context.Context, c registry.Commit, f registry.Fi
 //
 // The set is bounded. If it ever fills, every file is treated that way,
 // which costs resumed downloads their saving and never their correctness.
-func (p *puller) distrust(c registry.Commit, f registry.File, err error) {
+func (p *puller) distrust(ctx context.Context, c registry.Commit, f registry.File, err error) {
 	p.mu.Lock()
 	full := len(p.distrusted) >= maxDistrusted
 	if full {
@@ -521,10 +522,10 @@ func (p *puller) distrust(c registry.Commit, f registry.File, err error) {
 		p.distrusted[f.ETag()] = struct{}{}
 	}
 	p.mu.Unlock()
-	p.log.Warn("pull-through sent part of a file to clients before its fetch failed; until the registry restarts this file is verified before it is sent, and a request for part of it is answered with the whole",
+	p.log.WarnContext(ctx, "pull-through sent part of a file to clients before its fetch failed; until the registry restarts this file is verified before it is sent, and a request for part of it is answered with the whole",
 		"repo", c.Key(), "sha", c.SHA, "path", f.Path, "error", err)
 	if full {
-		p.log.Error("so many streamed fetches have failed that the registry now answers every request for part of a file with the whole file, until it restarts", "limit", maxDistrusted)
+		p.log.ErrorContext(ctx, "so many streamed fetches have failed that the registry now answers every request for part of a file with the whole file, until it restarts", "limit", maxDistrusted)
 	}
 }
 

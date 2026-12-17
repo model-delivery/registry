@@ -694,7 +694,7 @@ func (s *Server) readGauges(ctx context.Context) {
 		m.countedAt = now
 		if t, err := s.reg.Totals(ctx); err != nil {
 			// The gauges keep what they had. Tried again after the TTL.
-			s.log.Warn("metrics: could not count what the registry holds", "error", err)
+			s.log.WarnContext(ctx, "metrics: could not count what the registry holds", "error", err)
 		} else {
 			kind := s.reg.StorageKind()
 			m.repos.Set(float64(t.Repos))
@@ -705,7 +705,7 @@ func (s *Server) readGauges(ctx context.Context) {
 			m.pendingBytes.Set(float64(t.PendingBytes))
 		}
 		if follows, err := s.reg.Follows(ctx); err != nil {
-			s.log.Warn("metrics: could not read the follow list", "error", err)
+			s.log.WarnContext(ctx, "metrics: could not read the follow list", "error", err)
 		} else {
 			m.followed.Set(float64(len(follows)))
 			m.oldestSync = time.Time{}
@@ -721,7 +721,7 @@ func (s *Server) readGauges(ctx context.Context) {
 		}
 		if !m.storedKnown {
 			if list, err := s.reg.Backups(ctx); err != nil {
-				s.log.Warn("metrics: could not list the stored backups", "error", err)
+				s.log.WarnContext(ctx, "metrics: could not list the stored backups", "error", err)
 			} else {
 				m.storedKnown = true
 				if len(list) > 0 {

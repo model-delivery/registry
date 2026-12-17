@@ -127,7 +127,7 @@ func (s *Server) hfCreateRepo(w http.ResponseWriter, r *http.Request) {
 		writeHFError(w, http.StatusConflict, "", "this repository already exists", map[string]string{"url": address})
 		return
 	}
-	s.log.Info("repository created", "repo", repo)
+	s.log.InfoContext(r.Context(), "repository created", "repo", repo)
 	writeJSON(w, http.StatusOK, map[string]string{"url": address, "name": name, "id": name})
 }
 
@@ -392,7 +392,7 @@ func (s *Server) hfCommit(w http.ResponseWriter, r *http.Request, repo, rev stri
 		return
 	}
 	s.m.commits.With(sourcePush).Inc()
-	s.log.Info("revision recorded", "repo", c.Key(), "sha", c.SHA, "branch", rev, "via", "hugging face upload")
+	s.log.InfoContext(r.Context(), "revision recorded", "repo", c.Key(), "sha", c.SHA, "branch", rev, "via", "hugging face upload")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success":    true,
 		"commitOid":  c.SHA,

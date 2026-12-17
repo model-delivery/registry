@@ -51,6 +51,15 @@ func withLogIDs(ctx context.Context, ids logIDs) context.Context {
 	return context.WithValue(ctx, logIDsKey{}, ids)
 }
 
+// jobIDs is what a job started by the request whose context is ctx logs
+// with: the request's request_id and trace_id, copied, so that the job
+// does not hold the request's context, which ends when it is answered. The
+// span is the request's and is not the job's, so it is left out.
+func jobIDs(ctx context.Context) logIDs {
+	ids := logIDsFrom(ctx)
+	return logIDs{request: ids.request, trace: ids.trace}
+}
+
 // logIDsFrom is the ids ctx carries; none when it carries none.
 func logIDsFrom(ctx context.Context) logIDs {
 	if ctx == nil {

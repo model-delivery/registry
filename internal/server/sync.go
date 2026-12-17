@@ -224,14 +224,17 @@ func (y *syncer) startDue() {
 	now := y.s.now()
 	for _, f := range follows {
 		if !now.Before(syncDue(f, y.interval, y.started)) {
-			_, _ = y.start(f.Key())
+			_, _ = y.start(logIDs{}, f.Key()) // a scheduled check has no request to name
 		}
 	}
 }
 
 // start starts a check of the repository with key key, or joins the one in
-// progress, and returns it without waiting.
-func (y *syncer) start(key string) (*syncJob, error) {
+// progress, and returns it without waiting. origin is the ids of the
+// request that asked for it (jobIDs), which the check's log lines carry;
+// none for a scheduled one. A check another request joins keeps the ids
+// of the one that started it.
+func (y *syncer) start(origin logIDs, key string) (*syncJob, error) {
 	y.mu.Lock()
 	defer y.mu.Unlock()
 	if job := y.jobs[key]; job != nil {
@@ -246,7 +249,7 @@ func (y *syncer) start(key string) (*syncJob, error) {
 	// On the server's lifetime: a check outlives the request that asked
 	// for it, and is stopped by Shutdown.
 	go func() {
-		job.result = y.run(y.ctx, key)
+		job.result = y.run(withLogIDs(y.ctx, origin), key)
 		y.end(func() {
 			delete(y.jobs, key)
 			close(job.done)
@@ -567,7 +570,7 @@ func (s *Server) apiSyncNow(typ registry.RepoType) http.HandlerFunc {
 			s.fail(w, r, err)
 			return
 		}
-		job, err := s.syncer.start(key)
+		job, err := s.syncer.start(jobIDs(r.Context()), key)
 		if err != nil {
 			s.fail(w, r, err)
 			return
@@ -606,7 +609,7 @@ func (s *Server) apiSyncAll(w http.ResponseWriter, r *http.Request) {
 	}
 	queued := []string{}
 	for _, f := range follows {
-		if _, err := s.syncer.start(f.Key()); err != nil {
+		if _, err := s.syncer.start(jobIDs(r.Context()), f.Key()); err != nil {
 			s.fail(w, r, err)
 			return
 		}

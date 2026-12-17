@@ -1450,6 +1450,13 @@ carries them, after the line's own keys:
   that traces its calls finds the registry's lines under its own trace.
 - `span_id` is the registry's own handling of the request, new for each.
 
+Work a request starts and that outlives it, a pull-through fetch or a
+sync asked for through the API, logs with that request's `request_id` and
+`trace_id`, and no `span_id`. Another request that waits on the same fetch
+finds it under the first one's ids. Scheduled syncs and backups belong to
+no request and carry no ids; their lines name the repository (`repo`) or
+the backup.
+
 `trace_id` and `span_id` are the names OpenTelemetry log pipelines read,
 so a Collector links these lines to traces without mapping.
 

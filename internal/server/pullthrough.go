@@ -170,6 +170,10 @@ type pullJob[T any] struct {
 	// again, and finished with how it ended.
 	started  *metrics.Counter
 	finished func(err error)
+	// origin is the ids of the request that started the job (jobIDs), which
+	// its log lines carry. They are copied: the job never holds the
+	// request's context.
+	origin logIDs
 }
 
 // newJob returns a job that has not started.
@@ -235,6 +239,7 @@ func (p *puller) shareListing(ctx context.Context, key string, work func(ctx con
 // for key among jobs, or starts fresh as that job, taking its slot from
 // pool, and waits for the result as long as ctx lives.
 func shareJob[T any](ctx context.Context, p *puller, jobs map[string]*pullJob[T], pool chan struct{}, key string, fresh *pullJob[T], work func(ctx context.Context) (T, error)) (T, error) {
+	fresh.origin = jobIDs(ctx)
 	job, err := joinJob(p, jobs, pool, key, fresh, work)
 	if err != nil {
 		var none T
@@ -267,12 +272,12 @@ func joinJob[T any](p *puller, jobs map[string]*pullJob[T], pool chan struct{}, 
 	// Deliberately not the request's context: the fetch must outlive the
 	// request that started it (see the note at the top of this file).
 	go func() {
-		job.err = p.do(pool, func(ctx context.Context) (err error) {
+		job.err = p.do(pool, job.origin, func(ctx context.Context) (err error) {
 			job.result, err = work(ctx)
 			return err
 		})
 		if job.ended != nil {
-			job.ended(p.ctx, job.err)
+			job.ended(withLogIDs(p.ctx, job.origin), job.err)
 		}
 		if job.finished != nil {
 			job.finished(job.err)
@@ -286,11 +291,12 @@ func joinJob[T any](p *puller, jobs map[string]*pullJob[T], pool chan struct{}, 
 }
 
 // do is the body of a job's goroutine: wait for a slot in pool, then run
-// work on the server's lifetime with the job's time limit.
+// work on the server's lifetime with the job's time limit, and with origin
+// for its log lines.
 //
 // TestServeStopsItsOwnWorkBeforeTheRegistryCloses finds the jobs still
 // running by this method's name in their stacks; rename it there too.
-func (p *puller) do(pool chan struct{}, work func(ctx context.Context) error) error {
+func (p *puller) do(pool chan struct{}, origin logIDs, work func(ctx context.Context) error) error {
 	select {
 	case pool <- struct{}{}:
 		defer func() { <-pool }()
@@ -306,7 +312,7 @@ func (p *puller) do(pool chan struct{}, work func(ctx context.Context) error) er
 	// behind other jobs does not count against this one.
 	ctx, cancel := context.WithTimeout(p.ctx, pullTimeout)
 	defer cancel()
-	err := work(ctx)
+	err := work(withLogIDs(ctx, origin))
 	if err != nil && p.ctx.Err() != nil {
 		// Whatever the work failed with, the reason is that the server stopped.
 		return errShuttingDown
@@ -470,6 +476,7 @@ func (p *puller) fetchFile(ctx context.Context, c registry.Commit, f registry.Fi
 		return nil, errFileTooLarge{repo: c.Key(), path: f.Path, size: f.Size, limit: p.maxFileBytes}
 	}
 	job := newJob[struct{}]()
+	job.origin = jobIDs(ctx)
 	job.started = p.m.fetchesStarted
 	job.finished = func(err error) { p.m.fetches.With(pullOutcome(err, false)).Inc() }
 	if p.stream {

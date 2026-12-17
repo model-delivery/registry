@@ -10,7 +10,9 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 // A line logged with a context that carries ids has them after its own
@@ -182,4 +184,77 @@ func TestRequestIDs(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A pull-through job that outlives the request that started it logs with
+// that request's request_id and trace_id, copied: the request's context,
+// its cancellation and its other values do not reach the job.
+func TestAJobKeepsTheIDsOfItsRequestButNotItsContext(t *testing.T) {
+	t.Parallel()
+	logs := &lockedBuffer{}
+	p := newPuller(nil, nil, nil, 0, withContextIDs(slog.New(slog.NewJSONHandler(logs, nil))))
+	lifetime, stop := context.WithCancel(context.Background())
+	defer stop()
+	p.ctx = lifetime
+
+	type marker struct{}
+	ids := logIDs{request: "req-1", trace: "4bf92f3577b34da6a3ce929d0e0e4736", span: "00f067aa0ba902b7"}
+	request, hangUp := context.WithCancel(context.WithValue(withLogIDs(context.Background(), ids), marker{}, "the request's"))
+
+	started, release := make(chan struct{}), make(chan struct{})
+	var sawMarker any
+	var sawErr error
+	waited := make(chan error, 1)
+	go func() {
+		waited <- p.share(request, "acme/tiny@main:big.bin", func(ctx context.Context) error {
+			close(started)
+			<-release
+			sawMarker, sawErr = ctx.Value(marker{}), ctx.Err()
+			p.log.InfoContext(ctx, "the job is done")
+			return nil
+		})
+	}()
+	<-started
+	hangUp() // the client goes away
+	if err := <-waited; err == nil {
+		t.Fatal("the request was answered as if the job had finished")
+	}
+	close(release)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if err := p.wait(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if sawErr != nil || sawMarker != nil {
+		t.Fatalf("the job saw the request's context: err %v, value %v", sawErr, sawMarker)
+	}
+	got := logs.String()
+	for _, want := range []string{`"msg":"the job is done"`, `"request_id":"req-1"`, `"trace_id":"4bf92f3577b34da6a3ce929d0e0e4736"`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the job's line lacks %s:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "span_id") {
+		t.Errorf("the job's line has the request's span:\n%s", got)
+	}
+}
+
+// lockedBuffer is a log destination that goroutines may write to while the
+// test reads it.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
 }

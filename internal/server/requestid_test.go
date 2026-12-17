@@ -368,3 +368,44 @@ func TestTheLinesOfOneRequestShareItsIDs(t *testing.T) {
 		})
 	}
 }
+
+// The pull-through fetches a download starts log with the request's
+// request_id and trace_id, though they run on the server's lifetime; a
+// sync asked for by a request logs with its ids too.
+func TestWorkARequestStartsLogsWithItsIDs(t *testing.T) {
+	t.Parallel()
+	_, hubURL, _ := upstreamHub(t, server.Config{AnonymousRead: true}, nil)
+	in, h, logs := logged(t, "json", server.Config{AnonymousRead: true, Upstream: hubURL, PullThrough: true, PullThroughNoStream: true})
+	rec := call(h, http.MethodGet, "/acme/tiny/resolve/main/config.json", "", "", http.Header{"X-Request-Id": {"pull-1"}})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec := call(h, http.MethodPost, "/api/v1/repos/acme/tiny/follow", in.Write, `{}`, nil); rec.Code != http.StatusOK {
+		t.Fatalf("follow: %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec := call(h, http.MethodPost, "/api/v1/repos/acme/tiny/sync", in.Write, "", http.Header{"X-Request-Id": {"sync-1"}}); rec.Code != http.StatusOK {
+		t.Fatalf("sync: %d: %s", rec.Code, rec.Body.String())
+	}
+	want := map[string]string{
+		"pull-through recorded a revision; its files are fetched on demand": "pull-1",
+		"pull-through fetched a file":                                       "pull-1",
+		"followed repository checked":                                       "sync-1",
+	}
+	for _, line := range jsonLines(t, logs.String()) {
+		msg, _ := line["msg"].(string)
+		id, ok := want[msg]
+		if !ok {
+			continue
+		}
+		delete(want, msg)
+		if line["request_id"] != id || line["trace_id"] == nil {
+			t.Errorf("%q has request_id %v and trace_id %v, want %s and one", msg, line["request_id"], line["trace_id"], id)
+		}
+		if line["span_id"] != nil {
+			t.Errorf("%q has the request's span_id; the work is not the request", msg)
+		}
+	}
+	for msg := range want {
+		t.Errorf("no line %q:\n%s", msg, logs.String())
+	}
+}

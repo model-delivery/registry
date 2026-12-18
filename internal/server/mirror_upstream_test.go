@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/model-delivery/registry/internal/client"
+	"github.com/model-delivery/registry/internal/nettest"
 	"github.com/model-delivery/registry/internal/regtest"
 	"github.com/model-delivery/registry/internal/server"
 )
@@ -31,9 +32,7 @@ func TestMirrorAnswersForAFailingUpstream(t *testing.T) {
 		t.Cleanup(hub.Close)
 		return hub.URL
 	}
-	gone := httptest.NewServer(http.NotFoundHandler())
-	unreachable := gone.URL
-	gone.Close()
+	unreachable := nettest.GoneURL(t)
 
 	tests := []struct {
 		name       string

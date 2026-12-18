@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/model-delivery/registry/internal/blob"
+	"github.com/model-delivery/registry/internal/nettest"
 	"github.com/model-delivery/registry/internal/registry"
 )
 
@@ -49,9 +50,7 @@ func TestFailuresAreAttributedToTheUpstreamOrToTheRegistry(t *testing.T) {
 		t.Parallel()
 		cases := map[string]func(t *testing.T) error{
 			"it cannot be reached": func(t *testing.T) error {
-				h := newHub(t, files())
-				h.Close()
-				_, err := Prepare(ctx, &Upstream{Endpoint: h.URL}, "acme/tiny", "main")
+				_, err := Prepare(ctx, &Upstream{Endpoint: nettest.GoneURL(t)}, "acme/tiny", "main")
 				return err
 			},
 			"it does not have the repository": func(t *testing.T) error {

@@ -64,6 +64,8 @@ Read `docs/architecture.md` before changing anything structural, and
   package needs it, not before.
 - `internal/regtest` — helpers for tests: a registry served over HTTP,
   `modelctl serve` on a free port, the fake-S3 environment. Test code only.
+- `internal/nettest` — what tests need of the network and nothing of the
+  registry, so that every package's tests can import it. Test code only.
 - `test/e2e` — runs the real `huggingface_hub` Python library, and the
   `datasets` library when it is installed, against the registry. Build tag
   `integration`.
@@ -278,6 +280,12 @@ are exercised), `task build`, `task docker`.
   under test its clock or its ticks (`server.Config.Now`, the tick channel
   of `runBackups`, `server.Config.SyncTicks`) and wait on what it does,
   rather than sleeping until it has probably happened. `TestScheduledBackupsRunAndPrune` is the pattern.
+- **A test's unreachable server keeps its port.** The address of a server
+  that was started and closed is free for another test, in this package or
+  one running beside it, to be given, and then it answers. Use
+  `nettest.GoneURL`, or a mode of the test's own hub that drops the
+  connection (`"stopped"` in `internal/mirror`), and close a server only
+  in the test's cleanup.
 - `go test ./...` must pass with no network, no Python and no Docker.
 
 ## Ownership

@@ -21,6 +21,7 @@ import (
 	"github.com/model-delivery/registry/internal/blob"
 	"github.com/model-delivery/registry/internal/kit"
 	"github.com/model-delivery/registry/internal/mirror"
+	"github.com/model-delivery/registry/internal/nettest"
 	"github.com/model-delivery/registry/internal/registry"
 )
 
@@ -127,9 +128,7 @@ func upstreamFailures(t *testing.T) (invalid, mismatch, unreachable error) {
 	if _, mismatch = plan.Execute(ctx, reg, 1, nil); !errors.Is(mismatch, blob.ErrMismatch) || !mirror.FromUpstream(mismatch) {
 		t.Fatalf("mismatch = %v; want a blob.ErrMismatch the upstream caused", mismatch)
 	}
-	gone := httptest.NewServer(http.NotFoundHandler())
-	gone.Close()
-	if _, unreachable = mirror.Prepare(ctx, &mirror.Upstream{Endpoint: gone.URL}, "acme/tiny", "main"); !mirror.FromUpstream(unreachable) {
+	if _, unreachable = mirror.Prepare(ctx, &mirror.Upstream{Endpoint: nettest.GoneURL(t)}, "acme/tiny", "main"); !mirror.FromUpstream(unreachable) {
 		t.Fatalf("unreachable = %v; want an upstream failure", unreachable)
 	}
 	return invalid, mismatch, unreachable

@@ -27,6 +27,7 @@ import (
 
 	"github.com/model-delivery/registry/internal/client"
 	"github.com/model-delivery/registry/internal/kit"
+	"github.com/model-delivery/registry/internal/nettest"
 	"github.com/model-delivery/registry/internal/regtest"
 	"github.com/model-delivery/registry/internal/server"
 )
@@ -671,8 +672,7 @@ func TestCompatExitCodes(t *testing.T) {
 		"GET /api/v1/repos":        {body: `{"repos":[]}`},
 		"GET /api/v1/repos/acme/x": {status: http.StatusNotFound, body: `{"error":"repository not found"}`},
 	})
-	gone := httptest.NewServer(http.NotFoundHandler())
-	gone.Close()
+	gone := nettest.GoneURL(t)
 	tests := []struct {
 		name string
 		args []string
@@ -690,7 +690,7 @@ func TestCompatExitCodes(t *testing.T) {
 		{"a missing confirmation", []string{"delete", "acme/x"}, nil, 2},
 		{"an unknown repository type", []string{"list", "--repo-type", "space"}, nil, 2},
 		{"a request the registry refused", []string{"inspect", "acme/x"}, nil, 1},
-		{"a registry that cannot be reached", []string{"list"}, map[string]string{"MODELCTL_ENDPOINT": gone.URL}, 1},
+		{"a registry that cannot be reached", []string{"list"}, map[string]string{"MODELCTL_ENDPOINT": gone}, 1},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

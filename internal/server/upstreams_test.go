@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/model-delivery/registry/internal/client"
+	"github.com/model-delivery/registry/internal/nettest"
 	"github.com/model-delivery/registry/internal/registry"
 	"github.com/model-delivery/registry/internal/regtest"
 	"github.com/model-delivery/registry/internal/server"
@@ -91,12 +92,10 @@ func (h *switchHub) authorizations() []string {
 	return append([]string(nil), h.auths...)
 }
 
-// stoppedURL is the address of a server that is no longer there.
+// stoppedURL is the address of a server that cannot be reached.
 func stoppedURL(t *testing.T) string {
 	t.Helper()
-	gone := httptest.NewServer(http.NotFoundHandler())
-	gone.Close()
-	return gone.URL
+	return nettest.GoneURL(t)
 }
 
 // several is a registry configured with the given upstreams, in order.

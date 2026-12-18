@@ -140,8 +140,9 @@ is in the database and in every backup. For the tokens the registry
 generates, which are 192 random bits, the hash gives nothing away. A token
 you choose is only as strong as it is hard to guess: someone who can read a
 backup or the bucket can try candidates against the hash at their leisure.
-The server accepts 16 characters or more, and logs a warning at every
-start while the supplied token is shorter than 32.
+The server refuses to start with a supplied token shorter than 16
+characters, and logs a warning (at level `WARN`, in either log format) at
+every start while it is shorter than 32.
 
 If you lose every admin token, start the server once with
 `REGISTRY_ADMIN_TOKEN` set.

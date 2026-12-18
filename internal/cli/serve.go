@@ -842,12 +842,13 @@ func bootstrapAdmin(e *env, reg *registry.Registry, log *slog.Logger, requireSup
 		if err := reg.SetToken(ctx, "admin", registry.RoleAdmin, secret, true); err != nil {
 			return fmt.Errorf("apply %s: %w", source, err)
 		}
-		log.Info("admin token set from " + source)
+		log.InfoContext(ctx, "admin token set from "+source)
 		if len(secret) < recommendedAdminTokenLen {
-			// Shorter tokens are still accepted, as they always were. The
-			// length matters because the token's hash is in the database
-			// and in every backup, where candidates can be tried offline.
-			log.Warn(fmt.Sprintf("the admin token from %s is shorter than %d characters: use a long random one, for example from `openssl rand -hex 24`; "+
+			// Shorter tokens are still accepted, as they always were (below
+			// minTokenSecret, 16, SetToken refuses them). The length matters
+			// because the token's hash is in the database and in every
+			// backup, where candidates can be tried offline.
+			log.WarnContext(ctx, fmt.Sprintf("the admin token from %s is shorter than %d characters: use a long random one, for example from `openssl rand -hex 24`; "+
 				"its hash is stored in the database and in every backup, where a short or guessable token can be found by trying candidates",
 				source, recommendedAdminTokenLen))
 		}

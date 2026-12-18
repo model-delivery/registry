@@ -457,12 +457,35 @@ does stop them is the server stopping: `Server.Shutdown` cancels every job
 and returns once the last has ended, and `modelctl serve` waits for that,
 and for a scheduled backup in progress, before it closes the registry.
 
-Four file fetches run at a time. Listings have slots of their own, since
-a listing is one small request and a file fetch can run for hours: a first
-request for another repository is not held up by downloads in progress. A
-bounded number of jobs wait for a slot; past that, a request that would
-start another is answered `503`. The time a job is allowed starts when it
-gets its slot.
+Four file fetches run at a time (`--pull-through-concurrency`), and syncs
+take their files from the same slots. Listings have slots of their own,
+since a listing is one small request and a file fetch can run for hours: a
+first request for another repository is not held up by downloads in
+progress. A bounded number of jobs wait for a slot; past that, a request
+that would start another is answered `503`. The time a job is allowed
+(`--pull-through-timeout`, twelve hours) starts when it gets its slot.
+
+**Who gets a slot.** A job that only anonymous requests asked for may take
+every slot but one (`slotPool`). The last is for work someone vouches for:
+a sync, which an operator set up, and a job that a request with a token
+asked for or joined, which is then let into it even while it waits. So
+however many fetches anonymous clients start, a sync or a user with a
+token waits at most for other such work. There is no bound per client
+address: behind a proxy or a NAT, many people share one, and one address
+can spread its requests over many repositories anyway; the allow list,
+`REGISTRY_REQUIRE_AUTH` and the queue's bound are the controls.
+
+**A fetch nobody waits for, that has stalled, is stopped.** A fetch
+carries on after its client leaves, so a retry joins it. One whose
+upstream has stopped sending would then hold its slot for nobody until
+its time ran out. `puller.checkStalls` runs every 30 seconds (on
+`Config.PullThroughTicks` in tests, by `Config.Now`) and stops a file
+fetch that no request is waiting for and that has read nothing from the
+upstream for five minutes; it fails as the upstream's (`502`, counted in
+`modelregistry_pullthrough_stalled_total`). A fetch a request is waiting
+for is left to that client's patience, and one whose upstream has sent
+the whole file is not timed by this: what is left is verifying and
+storing it, which can take minutes for a large file on S3.
 
 An error from a job is attributed before it is reported. What the upstream
 caused (unreachable, an error answer, content that does not match its

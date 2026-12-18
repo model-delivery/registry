@@ -412,19 +412,25 @@ func waitFor(t *testing.T, p *puller, what string, ok func() bool) {
 	}
 }
 
+// withToken is ctx as a request's that presented a token, which may start
+// a fetch in any slot (slotPool).
+func withToken(ctx context.Context) context.Context {
+	return context.WithValue(ctx, identityKey{}, registry.Token{Name: "ci", Role: registry.RoleRead})
+}
+
 // fillFileSlots starts as many held file fetches as may run at once.
 func fillFileSlots(t *testing.T, p *puller) (release func()) {
 	t.Helper()
 	hold := make(chan struct{})
 	var wg sync.WaitGroup
-	for i := range maxConcurrentPulls {
+	for i := range defaultPullConcurrency {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_ = p.share(context.Background(), fmt.Sprintf("file-%d", i), func(context.Context) error { <-hold; return nil })
+			_ = p.share(withToken(context.Background()), fmt.Sprintf("file-%d", i), func(context.Context) error { <-hold; return nil })
 		}()
 	}
-	waitFor(t, p, "every file slot taken", func() bool { return len(p.slots) == maxConcurrentPulls && p.waiting == 0 })
+	waitFor(t, p, "every file slot taken", func() bool { held, _ := p.slots.inUse(); return held == defaultPullConcurrency && p.waiting == 0 })
 	return func() { close(hold); wg.Wait() }
 }
 
@@ -482,7 +488,7 @@ func TestJobTimeoutStartsWhenTheJobDoes(t *testing.T) {
 	if err := <-finished; err != nil {
 		t.Fatal(err)
 	}
-	if short := pullTimeout - allowed; short > queuedFor/2 {
+	if short := defaultPullTimeout - allowed; short > queuedFor/2 {
 		t.Fatalf("the job was allowed %s less than the full time, after waiting %s for a slot", short, queuedFor)
 	}
 }
@@ -496,10 +502,10 @@ func TestPullerStopsItsJobs(t *testing.T) {
 	p.ctx = lifetime
 
 	// One job running, one queued behind full slots.
-	results := make(chan error, maxConcurrentPulls+1)
-	for i := range maxConcurrentPulls + 1 {
+	results := make(chan error, defaultPullConcurrency+1)
+	for i := range defaultPullConcurrency + 1 {
 		go func() {
-			err := p.share(context.Background(), fmt.Sprintf("job-%d", i), func(ctx context.Context) error {
+			err := p.share(withToken(context.Background()), fmt.Sprintf("job-%d", i), func(ctx context.Context) error {
 				<-ctx.Done()
 				time.Sleep(50 * time.Millisecond) // slow to notice
 				return fmt.Errorf("write blob: %w", ctx.Err())
@@ -507,7 +513,7 @@ func TestPullerStopsItsJobs(t *testing.T) {
 			results <- err
 		}()
 	}
-	waitFor(t, p, "four running and one queued", func() bool { return p.running == maxConcurrentPulls+1 && p.waiting == 1 })
+	waitFor(t, p, "four running and one queued", func() bool { return p.running == defaultPullConcurrency+1 && p.waiting == 1 })
 
 	// With nothing cancelled, wait gives up at its deadline and says so.
 	short, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
@@ -523,10 +529,10 @@ func TestPullerStopsItsJobs(t *testing.T) {
 	p.mu.Lock()
 	jobs, waiting := p.running, p.waiting
 	p.mu.Unlock()
-	if jobs != 0 || waiting != 0 || len(p.slots) != 0 {
-		t.Fatalf("after wait returned: %d jobs, %d waiting, %d slots held", jobs, waiting, len(p.slots))
+	if held, _ := p.slots.inUse(); jobs != 0 || waiting != 0 || held != 0 {
+		t.Fatalf("after wait returned: %d jobs, %d waiting, %d slots held", jobs, waiting, held)
 	}
-	for range maxConcurrentPulls + 1 {
+	for range defaultPullConcurrency + 1 {
 		if err := <-results; !errors.Is(err, errShuttingDown) {
 			t.Errorf("a caller waiting on a stopped job got %v, want errShuttingDown", err)
 		}

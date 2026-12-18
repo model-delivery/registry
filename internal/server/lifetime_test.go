@@ -5,6 +5,7 @@ package server_test
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -125,12 +126,14 @@ func TestListingCompletesWhileEveryFileSlotIsBusy(t *testing.T) {
 	local := regtest.Start(t, server.Config{AnonymousRead: true, Upstream: hub.url, PullThrough: true})
 
 	// Four downloads, each of a different file, all held back upstream.
+	// With a token: anonymous requests may not take the last slot.
 	var wg sync.WaitGroup
 	for name := range big {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, local.URL+"/acme/big/resolve/main/"+name, nil)
+			req.Header.Set("Authorization", "Bearer "+local.Read)
 			resp, err := http.DefaultClient.Do(req)
 			if err != nil {
 				t.Errorf("%s: %v", name, err)
@@ -246,5 +249,65 @@ func TestShutdownEndsFetchesInFlight(t *testing.T) {
 	// Shutdown is safe to call again.
 	if err := handler.Shutdown(ctx); err != nil {
 		t.Fatalf("second Shutdown: %v", err)
+	}
+}
+
+// Downloads without a token cannot take every file slot: with as many of
+// them held upstream as there are slots, a download with a token still
+// gets one.
+func TestAnonymousDownloadsLeaveASlotForTokens(t *testing.T) {
+	t.Parallel()
+	held := map[string]string{"held-a.bin": "aaaa", "held-b.bin": "bbbb", "held-c.bin": "cccc", "held-d.bin": "dddd"}
+	files := map[string]string{"free.bin": "free"}
+	maps.Copy(files, held)
+	release := make(chan struct{})
+	reached := make(chan string, len(held))
+	hub, hubURL, _ := upstreamHub(t, server.Config{AnonymousRead: true}, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.Contains(r.URL.Path, "/resolve/") && strings.Contains(r.URL.Path, "/held-") {
+				reached <- r.URL.Path
+				select {
+				case <-release:
+				case <-r.Context().Done():
+					return
+				}
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	push(t, hub, "acme/big", files, client.PushOptions{})
+	local := regtest.Start(t, server.Config{AnonymousRead: true, Upstream: hubURL, PullThrough: true})
+
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer close(release)
+	for name := range held {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			resp := do(t, http.MethodGet, local.URL+"/acme/big/resolve/main/"+name, "", nil, nil)
+			_ = body(t, resp)
+		}()
+	}
+	// All but one of them hold a slot (before, all of them did).
+	timeout := time.After(30 * time.Second)
+	for i := range len(held) - 1 {
+		select {
+		case <-reached:
+		case <-timeout:
+			t.Fatalf("only %d anonymous downloads reached the upstream", i)
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, local.URL+"/acme/big/resolve/main/free.bin", nil)
+	req.Header.Set("Authorization", "Bearer "+local.Read)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("a download with a token waited behind anonymous ones: %v", err)
+	}
+	if got := body(t, resp); resp.StatusCode != http.StatusOK || got != "free" {
+		t.Fatalf("status %d: %s", resp.StatusCode, got)
 	}
 }

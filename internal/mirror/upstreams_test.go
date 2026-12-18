@@ -745,3 +745,36 @@ func TestPositionOfAnAddressWithAPassword(t *testing.T) {
 		}
 	}
 }
+
+// Progress counts what is read from the upstream and says when the whole
+// file has arrived; a file already stored reads nothing.
+func TestFetchFileWatchedFollowsTheDownload(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	hub := newSeenHub(t, copyFiles())
+	set := upstreams(t, nil, []string{hub.URL}, nil)
+	plan, err := PrepareFrom(ctx, set, "acme/tiny", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := openRegistry(t)
+	c, err := plan.RecordLazy(ctx, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := reg.Files(ctx, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var none *Progress
+	if none.Read() != 0 || none.Done() {
+		t.Fatal("a nil Progress follows something")
+	}
+	p := &Progress{}
+	if downloaded, err := FetchFileWatched(ctx, set, reg, c, files[0], nil, p); err != nil || !downloaded {
+		t.Fatalf("fetch: %v, %v", downloaded, err)
+	}
+	if p.Read() != files[0].Size || !p.Done() {
+		t.Fatalf("read %d of %d bytes, done %v", p.Read(), files[0].Size, p.Done())
+	}
+}

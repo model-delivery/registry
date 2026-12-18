@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"sync/atomic"
 
 	"github.com/model-delivery/registry/internal/blob"
 	"github.com/model-delivery/registry/internal/kit"
@@ -463,7 +464,7 @@ func (p *Plan) ExecuteWith(ctx context.Context, reg *registry.Registry, opt Opti
 				var f registry.File
 				var fetched bool
 				err := hold(ctx, opt.FileSlot, func() (err error) {
-					f, fetched, err = p.set.ensureBlob(ctx, order, reg, repo, sha, e, nil)
+					f, fetched, err = p.set.ensureBlob(ctx, order, reg, repo, sha, e, nil, nil)
 					return err
 				})
 				mu.Lock()
@@ -595,6 +596,12 @@ func FetchFileFollowed(ctx context.Context, up *Upstream, reg *registry.Registry
 // upstream sends it. Once bytes of a followed download have reached the
 // tail, a failure is final: no other upstream is asked for the rest.
 func FetchFileFrom(ctx context.Context, set *Upstreams, reg *registry.Registry, c registry.Commit, f registry.File, tail *blob.Tail) (downloaded bool, err error) {
+	return FetchFileWatched(ctx, set, reg, c, f, tail, nil)
+}
+
+// FetchFileWatched is FetchFileFrom with progress, when not nil, following
+// the bytes as they are read from the upstream.
+func FetchFileWatched(ctx context.Context, set *Upstreams, reg *registry.Registry, c registry.Commit, f registry.File, tail *blob.Tail, progress *Progress) (downloaded bool, err error) {
 	e := Entry{Path: f.Path, Size: f.Size, OID: f.GitOID}
 	if f.LFS {
 		e.LFSSHA256 = f.SHA256
@@ -606,11 +613,56 @@ func FetchFileFrom(ctx context.Context, set *Upstreams, reg *registry.Registry, 
 	if len(rt.files) == 0 {
 		return false, set.unasked(rt)
 	}
-	got, downloaded, err := set.ensureBlob(ctx, startAt(rt.files, set.Position(c.Upstream)), reg, c.Key(), c.SHA, e, tail)
+	got, downloaded, err := set.ensureBlob(ctx, startAt(rt.files, set.Position(c.Upstream)), reg, c.Key(), c.SHA, e, tail, progress)
 	if err != nil {
 		return false, err
 	}
 	return downloaded, reg.Fulfil(ctx, c, f.Path, got.SHA256)
+}
+
+// Progress follows a file download as it is read from the upstream, for a
+// caller that watches for one that has stopped moving. Its zero value is
+// ready to use, and a nil *Progress follows nothing.
+type Progress struct {
+	read atomic.Int64
+	done atomic.Bool
+}
+
+// Read is how many bytes have been read from the upstream so far, by every
+// attempt together.
+func (p *Progress) Read() int64 {
+	if p == nil {
+		return 0
+	}
+	return p.read.Load()
+}
+
+// Done reports whether the upstream has sent the whole file in the attempt
+// under way: what is left (verifying, storing, recording) reads nothing
+// more from it, however long it takes.
+func (p *Progress) Done() bool { return p != nil && p.done.Load() }
+
+// follow starts an attempt, reading from r.
+func (p *Progress) follow(r io.Reader) io.Reader {
+	if p == nil {
+		return r
+	}
+	p.done.Store(false)
+	return progressReader{r: r, p: p}
+}
+
+type progressReader struct {
+	r io.Reader
+	p *Progress
+}
+
+func (r progressReader) Read(b []byte) (int, error) {
+	n, err := r.r.Read(b)
+	r.p.read.Add(int64(n))
+	if errors.Is(err, io.EOF) {
+		r.p.done.Store(true)
+	}
+	return n, err
 }
 
 // peekBytes is how much of a followed download is read from an upstream
@@ -620,8 +672,8 @@ const peekBytes = 32 << 10
 // ensureBlob makes sure one upstream file's bytes are stored, downloading
 // and verifying them only if they are not already present, from the
 // upstreams in order. repo is the repository's key. tail, when not nil,
-// follows the download.
-func (s *Upstreams) ensureBlob(ctx context.Context, order []member, reg *registry.Registry, repo, sha string, e Entry, tail *blob.Tail) (registry.File, bool, error) {
+// follows the download, and so does progress.
+func (s *Upstreams) ensureBlob(ctx context.Context, order []member, reg *registry.Registry, repo, sha string, e Entry, tail *blob.Tail, progress *Progress) (registry.File, bool, error) {
 	f := registry.File{Path: e.Path, GitOID: e.OID, LFS: e.LFSSHA256 != ""}
 	want := blob.Expect{Size: e.Size, Tail: tail}
 	if f.LFS {
@@ -668,9 +720,10 @@ func (s *Upstreams) ensureBlob(ctx context.Context, order []member, reg *registr
 		// it listed is the upstream's failure; staging and recording the
 		// bytes is ours.
 		more := m.pos != last
-		body := blamedBody{m.up.openFile(ctx, repo, sha, e.Path, more)}
-		defer func() { _ = body.Close() }()
-		var src io.Reader = body
+		opened := blamedBody{m.up.openFile(ctx, repo, sha, e.Path, more)}
+		defer func() { _ = opened.Close() }()
+		body := progress.follow(opened)
+		src := body
 		if tail != nil && more {
 			// A follower may be sent the bytes as they are staged, so the
 			// upstream has to be sending the file before staging begins: a

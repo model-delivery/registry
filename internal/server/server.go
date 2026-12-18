@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/model-delivery/registry/internal/blob"
@@ -62,6 +63,18 @@ type Config struct {
 	// stored blob past it is refused with 507, and what is stored is still
 	// served. Uploads and mirrors are not refused. 0 means no bound.
 	PullThroughMaxTotalBytes int64
+	// PullThroughConcurrency is how many files pull-through and syncs
+	// together fetch from the upstream at once. Anonymous requests may start
+	// fetches in all of them but one (slotPool). 0 means the default, 4.
+	PullThroughConcurrency int
+	// PullThroughTimeout is the most time one pull-through fetch may take
+	// once it has a slot. 0 means the default, 12 hours.
+	PullThroughTimeout time.Duration
+	// PullThroughTicks, when set, drives the check for fetches that have
+	// stalled with no one waiting for them, in place of a ticker the server
+	// makes: on each value the check runs, by the clock Now. Tests send the
+	// ticks themselves.
+	PullThroughTicks <-chan time.Time
 	// PullThroughNoStream turns off sending a file to clients while
 	// pull-through is still fetching it (stream.go). With it set, nothing
 	// of a file is sent until all of it is stored and verified, and the
@@ -169,14 +182,27 @@ func New(reg *registry.Registry, cfg Config) *Server {
 	s.warnOutOfScope(lifetime)
 	// Pull-through fetches and syncs take turns at the same upstream slots,
 	// so that together they never ask more of the upstream than the limits.
-	slots := newUpstreamSlots()
+	concurrency := cfg.PullThroughConcurrency
+	if concurrency <= 0 {
+		concurrency = defaultPullConcurrency
+	}
+	slots := newUpstreamSlots(concurrency)
 	if cfg.PullThrough {
 		s.puller = newPuller(reg, s.upstreams, cfg.PullThroughAllow, cfg.PullThroughMaxFileBytes, cfg.Logger)
 		s.puller.ctx, s.puller.now = lifetime, s.now
 		s.puller.stream = !cfg.PullThroughNoStream
 		s.puller.maxTotalBytes = cfg.PullThroughMaxTotalBytes
+		if cfg.PullThroughTimeout > 0 {
+			s.puller.timeout = cfg.PullThroughTimeout
+		}
 		s.puller.m = s.m.pull
 		s.puller.slots, s.puller.listings = slots.files, slots.listings
+		ticks, stopTicker := cfg.PullThroughTicks, func() {}
+		if ticks == nil {
+			ticker := time.NewTicker(stallCheckPeriod)
+			ticks, stopTicker = ticker.C, ticker.Stop
+		}
+		s.puller.watch(ticks, stopTicker)
 	}
 	s.syncer = newSyncer(s, lifetime, cfg.SyncInterval, slots)
 	if cfg.SyncInterval > 0 {
@@ -321,32 +347,126 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
+// The defaults of PullThroughConcurrency and PullThroughTimeout, for the
+// command line to show.
+const (
+	DefaultPullThroughConcurrency = defaultPullConcurrency
+	DefaultPullThroughTimeout     = defaultPullTimeout
+)
+
 // upstreamSlots are the turns at the upstream that the server's own work
 // takes: file fetches, and listings, which have slots of their own so that
 // they never wait behind a file. Pull-through jobs hold a slot for their
 // whole run; a sync holds one per file or listing (sync.go).
 type upstreamSlots struct {
-	files, listings chan struct{}
-	// file and listing take one of each, for internal/mirror.
+	files, listings *slotPool
+	// file and listing take one of each for a sync, for internal/mirror.
 	file, listing mirror.Slot
 }
 
-func newUpstreamSlots() upstreamSlots {
-	s := upstreamSlots{files: make(chan struct{}, maxConcurrentPulls), listings: make(chan struct{}, maxConcurrentListings)}
-	s.file, s.listing = poolSlot(s.files), poolSlot(s.listings)
+// newUpstreamSlots makes the pools: files file slots, the setting
+// --pull-through-concurrency, and the listings' own.
+func newUpstreamSlots(files int) upstreamSlots {
+	s := upstreamSlots{files: newSlotPool(files), listings: newSlotPool(maxConcurrentListings)}
+	s.file, s.listing = s.files.vouchedSlot(), s.listings.vouchedSlot()
 	return s
 }
 
-// poolSlot takes a slot from pool, waiting as long as ctx lives.
-func poolSlot(pool chan struct{}) mirror.Slot {
-	return func(ctx context.Context) (func(), error) {
+// slotPool is a number of turns at the upstream, shared by work that is
+// vouched for (a sync, which an operator set up, and a fetch that a request
+// with a token asked for) and work that is not (a fetch only anonymous
+// requests asked for). Work that is not vouched for may hold all slots but
+// one, so that however many anonymous requests start fetches, a sync or an
+// authenticated request finds a slot it can take: at worst it waits for
+// other vouched work, never behind a queue of anonymous fetches. A pool of
+// one slot keeps none back.
+//
+// Whoever waits is woken whenever a slot is given back, and the first to
+// look takes it; there is no queue order.
+type slotPool struct {
+	mu   sync.Mutex
+	size int
+	held int // slots taken
+	open int // of those, taken by work not vouched for
+	// freed is closed, and replaced, when a slot is given back or a waiter
+	// becomes vouched for (nudge).
+	freed chan struct{}
+}
+
+func newSlotPool(size int) *slotPool {
+	return &slotPool{size: max(size, 1), freed: make(chan struct{})}
+}
+
+// take waits for a slot as long as ctx lives. vouched says whether the work
+// is vouched for; it is asked again each time a slot is free, under the
+// pool's lock, so work that becomes vouched for while it waits is let in.
+func (p *slotPool) take(ctx context.Context, vouched func() bool) (release func(), err error) {
+	for {
+		p.mu.Lock()
+		v := vouched()
+		if p.held < p.size && (v || p.open < max(1, p.size-1)) {
+			p.held++
+			if !v {
+				p.open++
+			}
+			p.mu.Unlock()
+			var once sync.Once
+			return func() { once.Do(func() { p.give(v) }) }, nil
+		}
+		freed := p.freed
+		p.mu.Unlock()
 		select {
-		case pool <- struct{}{}:
-			return func() { <-pool }, nil
+		case <-freed:
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
 	}
+}
+
+// give returns a slot taken with vouched as it was.
+func (p *slotPool) give(vouched bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.held--
+	if !vouched {
+		p.open--
+	}
+	p.wake()
+}
+
+// nudge has every waiter look again, after one of them became vouched for.
+func (p *slotPool) nudge() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.wake()
+}
+
+// wake releases every waiter; the caller holds p.mu.
+func (p *slotPool) wake() {
+	close(p.freed)
+	p.freed = make(chan struct{})
+}
+
+// inUse is how many slots are taken now, and how many of them by work not
+// vouched for.
+func (p *slotPool) inUse() (held, open int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.held, p.open
+}
+
+// vouchedSlot takes slots for work that is always vouched for: a sync's.
+func (p *slotPool) vouchedSlot() mirror.Slot {
+	return func(ctx context.Context) (func(), error) {
+		return p.take(ctx, func() bool { return true })
+	}
+}
+
+// vouchedFor reports whether the request whose context this is presented a
+// token the registry knows, of any role.
+func vouchedFor(ctx context.Context) bool {
+	tok, _ := ctx.Value(identityKey{}).(registry.Token)
+	return tok.Role != ""
 }
 
 // now is the server's clock. Deadlines set on a connection are the one use

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/model-delivery/registry/internal/blob"
@@ -65,6 +66,11 @@ var errPullBusy = errors.New("the registry is busy fetching other files from ups
 // and what a request that would start one is told from then on.
 var errShuttingDown = errors.New("the registry is shutting down; try again in a minute")
 
+// errFetchStalled ends a file fetch that no request was waiting for and
+// that had read nothing from the upstream for pullStallTimeout. It is the
+// upstream's failure (errUpstream): it stopped sending.
+var errFetchStalled = fmt.Errorf("the upstream sent nothing for %s while no client was waiting for the file, so the fetch was stopped; ask for the file again", pullStallTimeout)
+
 // errNotFromUpstream refuses to fetch into a repository that was created in
 // this registry (by a push or an upload) and not from the upstream.
 var errNotFromUpstream = errors.New("this repository was not created from the upstream")
@@ -101,8 +107,9 @@ const (
 	// How many remembered misses are kept before they are all dropped. It
 	// bounds memory; forgetting them early only costs an upstream request.
 	maxRememberedMisses = 10_000
-	// How many file fetches may run at once.
-	maxConcurrentPulls = 4
+	// How many file fetches may run at once, unless the operator says
+	// otherwise (--pull-through-concurrency). Syncs share these slots.
+	defaultPullConcurrency = 4
 	// How many revision listings may be asked for at once. A listing is one
 	// small request, and it has slots of its own so that it never waits
 	// behind file fetches, which can each run for hours.
@@ -112,8 +119,15 @@ const (
 	// of them by asking and hanging up.
 	maxWaitingPulls = 64
 	// The most time one job may take, once it has a slot, before it is
-	// abandoned.
-	pullTimeout = 12 * time.Hour
+	// abandoned, unless the operator says otherwise (--pull-through-timeout).
+	defaultPullTimeout = 12 * time.Hour
+	// How long a file fetch that no request is waiting for may read nothing
+	// from the upstream before it is stopped (puller.checkStalls). Once the
+	// upstream has sent the whole file, what is left is the registry's own
+	// work, and is not timed by this.
+	pullStallTimeout = 5 * time.Minute
+	// How often the running fetches are looked at for one that has stalled.
+	stallCheckPeriod = 30 * time.Second
 	// The longest "repository@revision" that is looked up or remembered as a
 	// miss. Valid names are shorter; this bounds what a request can make the
 	// registry keep.
@@ -144,6 +158,11 @@ type puller struct {
 	now func() time.Time
 	// m counts what the coordinator does; its zero value counts nothing.
 	m pullMetrics
+	// timeout is the most time one job may take once it has a slot.
+	timeout time.Duration
+	// watched is closed when the loop that looks for stalled fetches has
+	// ended; nil when there is none (watch).
+	watched chan struct{}
 
 	mu sync.Mutex
 	// The jobs in progress, of each kind, by what they fetch. A file fetch
@@ -164,8 +183,8 @@ type puller struct {
 	// drained is closed once closed is set and no job is left.
 	drained  chan struct{}
 	allGone  sync.Once
-	slots    chan struct{} // file fetches in progress
-	listings chan struct{} // revision listings in progress
+	slots    *slotPool // file fetches in progress, shared with syncs
+	listings *slotPool // revision listings in progress, shared with syncs
 
 	// What the registry stores, as admitFetch reckons it: counted, the bytes
 	// of every blob as the database had them at countedAt; fetchedSince,
@@ -199,6 +218,21 @@ type pullJob[T any] struct {
 	// admit took, under the same lock, when the job is taken off the books.
 	admit   func() error
 	release func()
+
+	// vouched is set once a request with a token, or a sync, wants what the
+	// job fetches; the job then may take any slot (slotPool).
+	vouched atomic.Bool
+	// What checkStalls looks at, under the coordinator's lock: attending,
+	// how many requests are waiting for the job or being sent what it
+	// fetches; progress, what it has read from the upstream, which is nil
+	// for a listing; stop, which ends the job, set once it has a slot; and
+	// seenRead and seenAt, what progress was the last time it moved, or the
+	// last time someone was waiting, and when.
+	attending int
+	progress  *mirror.Progress
+	stop      context.CancelCauseFunc
+	seenRead  int64
+	seenAt    time.Time
 	// started and finished, when set, count the job: started when it is
 	// taken on, which a request that joins an existing job does not do
 	// again, and finished with how it ended.
@@ -230,12 +264,12 @@ func (j *pullJob[T]) wait(ctx context.Context) (T, error) {
 func newPuller(reg *registry.Registry, upstreams *mirror.Upstreams, allow []string, maxFileBytes int64, log *slog.Logger) *puller {
 	return &puller{
 		reg: reg, upstreams: upstreams, allow: allow, maxFileBytes: maxFileBytes, log: log,
-		ctx: context.Background(), now: time.Now,
+		ctx: context.Background(), now: time.Now, timeout: defaultPullTimeout,
 		fileJobs: map[string]*pullJob[struct{}]{}, listingJobs: map[string]*pullJob[string]{},
 		misses: map[string]time.Time{}, distrusted: map[string]struct{}{},
 		drained:  make(chan struct{}),
-		slots:    make(chan struct{}, maxConcurrentPulls),
-		listings: make(chan struct{}, maxConcurrentListings),
+		slots:    newSlotPool(defaultPullConcurrency),
+		listings: newSlotPool(maxConcurrentListings),
 	}
 }
 
@@ -272,9 +306,9 @@ func (p *puller) shareListing(ctx context.Context, key string, work func(ctx con
 // shareJob is what share and shareListing have in common: it joins the job
 // for key among jobs, or starts fresh as that job, taking its slot from
 // pool, and waits for the result as long as ctx lives.
-func shareJob[T any](ctx context.Context, p *puller, jobs map[string]*pullJob[T], pool chan struct{}, key string, fresh *pullJob[T], work func(ctx context.Context) (T, error)) (T, error) {
+func shareJob[T any](ctx context.Context, p *puller, jobs map[string]*pullJob[T], pool *slotPool, key string, fresh *pullJob[T], work func(ctx context.Context) (T, error)) (T, error) {
 	fresh.origin = jobIDs(ctx)
-	job, err := joinJob(p, jobs, pool, key, fresh, work)
+	job, err := joinJob(ctx, p, jobs, pool, key, fresh, work)
 	if err != nil {
 		var none T
 		return none, err
@@ -284,11 +318,14 @@ func shareJob[T any](ctx context.Context, p *puller, jobs map[string]*pullJob[T]
 
 // joinJob returns the job for key among jobs without waiting for it. If
 // there is none it starts fresh as that job, running work with a slot from
-// pool; otherwise fresh and work are not used.
-func joinJob[T any](p *puller, jobs map[string]*pullJob[T], pool chan struct{}, key string, fresh *pullJob[T], work func(ctx context.Context) (T, error)) (*pullJob[T], error) {
+// pool; otherwise fresh and work are not used. The request whose context
+// ctx is counts as waiting for the job until ctx ends, and a request with a
+// token vouches for it (slotPool).
+func joinJob[T any](ctx context.Context, p *puller, jobs map[string]*pullJob[T], pool *slotPool, key string, fresh *pullJob[T], work func(ctx context.Context) (T, error)) (*pullJob[T], error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if job := jobs[key]; job != nil {
+		p.attend(ctx, pool, job.attendance())
 		return job, nil
 	}
 	switch {
@@ -308,10 +345,15 @@ func joinJob[T any](p *puller, jobs map[string]*pullJob[T], pool chan struct{}, 
 	p.running++
 	jobs[key] = job
 	job.started.Inc()
+	p.attend(ctx, pool, job.attendance())
 	// Deliberately not the request's context: the fetch must outlive the
 	// request that started it (see the note at the top of this file).
 	go func() {
-		job.err = p.do(pool, job.origin, func(ctx context.Context) (err error) {
+		job.err = p.do(pool, job.origin, job.vouched.Load, func(stop context.CancelCauseFunc) {
+			p.mu.Lock()
+			job.stop, job.seenAt = stop, p.now()
+			p.mu.Unlock()
+		}, func(ctx context.Context) (err error) {
 			job.result, err = work(ctx)
 			return err
 		})
@@ -332,17 +374,43 @@ func joinJob[T any](p *puller, jobs map[string]*pullJob[T], pool chan struct{}, 
 	return job, nil
 }
 
+// attendance is what joinJob and attend need of a job of any kind.
+func (j *pullJob[T]) attendance() attendance {
+	return attendance{count: &j.attending, vouched: &j.vouched}
+}
+
+type attendance struct {
+	count   *int
+	vouched *atomic.Bool
+}
+
+// attend counts the request whose context ctx is as waiting for a job
+// until ctx ends, and lets the job take any slot of pool if the request
+// presented a token. The caller holds p.mu.
+func (p *puller) attend(ctx context.Context, pool *slotPool, a attendance) {
+	if vouchedFor(ctx) && !a.vouched.Swap(true) {
+		pool.nudge()
+	}
+	*a.count++
+	context.AfterFunc(ctx, func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		*a.count--
+	})
+}
+
 // do is the body of a job's goroutine: wait for a slot in pool, then run
 // work on the server's lifetime with the job's time limit, and with origin
-// for its log lines.
+// for its log lines. vouched says whether the job may take any slot
+// (slotPool). running is handed what stops the job once it has a slot,
+// and nil once its work is over.
 //
 // TestServeStopsItsOwnWorkBeforeTheRegistryCloses finds the jobs still
 // running by this method's name in their stacks; rename it there too.
-func (p *puller) do(pool chan struct{}, origin logIDs, work func(ctx context.Context) error) error {
-	select {
-	case pool <- struct{}{}:
-		defer func() { <-pool }()
-	case <-p.ctx.Done():
+func (p *puller) do(pool *slotPool, origin logIDs, vouched func() bool, running func(stop context.CancelCauseFunc), work func(ctx context.Context) error) error {
+	release, err := pool.take(p.ctx, vouched)
+	if err == nil {
+		defer release()
 	}
 	p.mu.Lock()
 	p.waiting--
@@ -352,14 +420,69 @@ func (p *puller) do(pool chan struct{}, origin logIDs, work func(ctx context.Con
 	}
 	// The time limit starts here, with the slot in hand: time spent queued
 	// behind other jobs does not count against this one.
-	ctx, cancel := context.WithTimeout(p.ctx, pullTimeout)
+	stoppable, stop := context.WithCancelCause(p.ctx)
+	defer stop(nil)
+	ctx, cancel := context.WithTimeout(stoppable, p.timeout)
 	defer cancel()
-	err := work(withLogIDs(ctx, origin))
-	if err != nil && p.ctx.Err() != nil {
+	running(stop)
+	err = work(withLogIDs(ctx, origin))
+	running(nil)
+	switch {
+	case err != nil && p.ctx.Err() != nil:
 		// Whatever the work failed with, the reason is that the server stopped.
 		return errShuttingDown
+	case err != nil && errors.Is(context.Cause(stoppable), errFetchStalled):
+		return errUpstream{errFetchStalled}
 	}
 	return err
+}
+
+// watch looks for stalled fetches on every tick until the server stops;
+// stopTicks is called then. puller.wait waits for it.
+func (p *puller) watch(ticks <-chan time.Time, stopTicks func()) {
+	p.watched = make(chan struct{})
+	go func() {
+		defer close(p.watched)
+		defer stopTicks()
+		for {
+			select {
+			case <-ticks:
+				p.checkStalls()
+			case <-p.ctx.Done():
+				return
+			}
+		}
+	}()
+}
+
+// checkStalls stops each file fetch that no request is waiting for and
+// that has read nothing from the upstream for pullStallTimeout, by the
+// clock p.now. Such a fetch holds a slot for nobody: its upstream has
+// stopped sending, and the request that started it has gone. A fetch with
+// a request waiting is left alone (that request's client decides how long
+// it waits), and so is one whose upstream has sent the whole file.
+func (p *puller) checkStalls() {
+	now := p.now()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for key, job := range p.fileJobs {
+		if job.stop == nil || job.progress == nil {
+			continue // not running yet
+		}
+		read := job.progress.Read()
+		if job.attending > 0 || read != job.seenRead || job.progress.Done() || now.Before(job.seenAt) {
+			job.seenRead, job.seenAt = read, now
+			continue
+		}
+		if now.Sub(job.seenAt) < pullStallTimeout {
+			continue
+		}
+		job.stop(errFetchStalled)
+		job.stop = nil
+		p.m.stalled.Inc()
+		p.log.WarnContext(withLogIDs(p.ctx, job.origin), "stopped a pull-through fetch: no client was waiting for it and the upstream had sent nothing",
+			"fetch", key, "for", pullStallTimeout.String(), "read", read)
+	}
 }
 
 // finish takes a job off the books. forget removes it from its map and
@@ -389,10 +512,17 @@ func (p *puller) wait(ctx context.Context) error {
 	p.mu.Unlock()
 	select {
 	case <-p.drained:
-		return nil
 	case <-ctx.Done():
 		return fmt.Errorf("%d pull-through fetches had not stopped: %w", left, ctx.Err())
 	}
+	if p.watched != nil {
+		select {
+		case <-p.watched:
+		case <-ctx.Done():
+			return fmt.Errorf("the check for stalled pull-through fetches had not stopped: %w", ctx.Err())
+		}
+	}
+	return nil
 }
 
 // ensure records repo@rev from the upstream's listing if the registry does
@@ -518,6 +648,7 @@ func (p *puller) fetchFile(ctx context.Context, c registry.Commit, f registry.Fi
 		return nil, errFileTooLarge{repo: c.Key(), path: f.Path, size: f.Size, limit: p.maxFileBytes}
 	}
 	job := newJob[struct{}]()
+	job.progress = &mirror.Progress{}
 	if p.maxTotalBytes > 0 {
 		if err := p.count(ctx); err != nil {
 			return nil, err
@@ -539,9 +670,9 @@ func (p *puller) fetchFile(ctx context.Context, c registry.Commit, f registry.Fi
 			}
 		}
 	}
-	return joinJob(p, p.fileJobs, p.slots, c.Key()+"@"+c.SHA+":"+f.Path, job, func(ctx context.Context) (struct{}, error) {
+	return joinJob(ctx, p, p.fileJobs, p.slots, c.Key()+"@"+c.SHA+":"+f.Path, job, func(ctx context.Context) (struct{}, error) {
 		started := p.now()
-		downloaded, err := mirror.FetchFileFrom(ctx, p.upstreams, p.reg, c, f, job.tail)
+		downloaded, err := mirror.FetchFileWatched(ctx, p.upstreams, p.reg, c, f, job.tail, job.progress)
 		if err != nil {
 			p.log.WarnContext(ctx, "pull-through could not fetch a file", "repo", c.Key(), "sha", c.SHA, "path", f.Path, "error", err)
 			return struct{}{}, err

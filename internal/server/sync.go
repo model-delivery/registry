@@ -39,8 +39,9 @@ import (
 //   - One check runs at a time (maxConcurrentSyncs), and it fetches one
 //     file at a time, holding one of the slots pull-through fetches use for
 //     each. So a sync never has more than one file in flight, the registry
-//     never more upstream fetches than it has slots, and three of the four
-//     stay for the downloads clients are waiting on.
+//     never more upstream fetches than it has slots, and the rest stay for
+//     the downloads clients are waiting on. A sync is vouched for
+//     (slotPool): anonymous downloads cannot take the slot it needs.
 //   - The schedule spreads the checks: each repository has its own place
 //     within the interval (syncPhase), and repositories due at once take
 //     their turns.

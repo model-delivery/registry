@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/model-delivery/registry/internal/regtest"
 )
@@ -157,6 +158,41 @@ func TestServeSizeLimits(t *testing.T) {
 				&bytes.Buffer{}, &stderr, func(k string) string { return env[k] })
 			if code != 2 || !strings.Contains(stderr.String(), key) {
 				t.Fatalf("code %d, stderr %q", code, stderr.String())
+			}
+		})
+	}
+}
+
+func TestPullThroughSettings(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name            string
+		env             map[string]string
+		wantConcurrency int
+		wantTimeout     time.Duration
+		wantErr         string
+	}{
+		{"the defaults", nil, 4, 12 * time.Hour, ""},
+		{"set", map[string]string{"REGISTRY_PULL_THROUGH_CONCURRENCY": "8", "REGISTRY_PULL_THROUGH_TIMEOUT": "2h"}, 8, 2 * time.Hour, ""},
+		{"one slot", map[string]string{"REGISTRY_PULL_THROUGH_CONCURRENCY": "1"}, 1, 12 * time.Hour, ""},
+		{"no slots", map[string]string{"REGISTRY_PULL_THROUGH_CONCURRENCY": "0"}, 0, 0, "REGISTRY_PULL_THROUGH_CONCURRENCY must be a whole number of at least 1"},
+		{"not a number", map[string]string{"REGISTRY_PULL_THROUGH_CONCURRENCY": "four"}, 0, 0, "REGISTRY_PULL_THROUGH_CONCURRENCY"},
+		{"a timeout too short", map[string]string{"REGISTRY_PULL_THROUGH_TIMEOUT": "30s"}, 0, 0, "REGISTRY_PULL_THROUGH_TIMEOUT must be a duration of at least a minute"},
+		{"a timeout that is not a duration", map[string]string{"REGISTRY_PULL_THROUGH_TIMEOUT": "long"}, 0, 0, "REGISTRY_PULL_THROUGH_TIMEOUT"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := &env{getenv: func(k string) string { return tc.env[k] }}
+			concurrency, timeout, err := pullThroughSettings(e)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("got %v, want an error mentioning %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil || concurrency != tc.wantConcurrency || timeout != tc.wantTimeout {
+				t.Fatalf("got %d, %s, %v", concurrency, timeout, err)
 			}
 		})
 	}

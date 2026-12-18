@@ -158,6 +158,7 @@ type pullMetrics struct {
 	fetchedBytes    *metrics.Counter
 	queueFull       *metrics.Counter
 	refusedFull     *metrics.Counter
+	stalled         *metrics.Counter
 	streamsStarted  *metrics.Counter
 	streamsAborted  *metrics.Counter
 	// recorded is the commits counter's series for pull-through: a revision
@@ -227,6 +228,8 @@ func (m *serverMetrics) declare(version string, started time.Time) {
 		"Requests answered 503 because the queue of waiting fetches was full.").With()
 	m.pull.refusedFull = set.Counter("modelregistry_pullthrough_refused_full_total",
 		"File fetches refused with 507 because they would take what the registry stores past its bound.").With()
+	m.pull.stalled = set.Counter("modelregistry_pullthrough_stalled_total",
+		"File fetches stopped because no client was waiting and the upstream had sent nothing for five minutes.").With()
 	m.pull.streamsStarted = set.Counter("modelregistry_pullthrough_streams_started_total",
 		"Responses that began sending a file while it was still being fetched.").With()
 	m.pull.streamsAborted = set.Counter("modelregistry_pullthrough_streams_aborted_total",

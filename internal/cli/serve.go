@@ -94,6 +94,10 @@ func cmdServe(e *env, args []string) error {
 	allowList := c.String("pull-through-allow", e.getenv("REGISTRY_PULL_THROUGH_ALLOW"), "repositories pull-through may fetch: comma-separated patterns over namespace/name, or datasets/namespace/name for a dataset, such as \"meta-llama/*,*/*-GGUF,datasets/acme/*\"; empty allows all (env REGISTRY_PULL_THROUGH_ALLOW)")
 	pullMaxFile := c.Int64("pull-through-max-file-bytes", c.envBytes("REGISTRY_PULL_THROUGH_MAX_FILE_BYTES"), "largest file pull-through fetches on demand, in bytes; 0 for no limit (env REGISTRY_PULL_THROUGH_MAX_FILE_BYTES)")
 	pullMaxTotal := c.Int64("pull-through-max-total-bytes", c.envBytes("REGISTRY_PULL_THROUGH_MAX_TOTAL_BYTES"), "refuse a pull-through fetch, with 507 \"registry full\", that would take the bytes of every file the registry stores past this; stored files are still served, and uploads and mirrors are not refused; 0 for no bound (env REGISTRY_PULL_THROUGH_MAX_TOTAL_BYTES)")
+	envConcurrency, envTimeout, err := pullThroughSettings(e)
+	c.noteEnv(err)
+	pullConcurrency := c.Int("pull-through-concurrency", envConcurrency, "how many files pull-through and syncs together fetch from the upstream at once; requests without a token may start fetches in all but one of them (env REGISTRY_PULL_THROUGH_CONCURRENCY)")
+	pullTimeout := c.Duration("pull-through-timeout", envTimeout, "the most time one pull-through fetch may take once it has started, such as 12h; at least a minute (env REGISTRY_PULL_THROUGH_TIMEOUT)")
 	pullStream := c.Bool("pull-through-stream", c.envBoolOr("REGISTRY_PULL_THROUGH_STREAM", true), "send a file pull-through is fetching to the clients waiting for it while it arrives, holding back its end until it is verified; =false sends nothing until the file is stored (env REGISTRY_PULL_THROUGH_STREAM)")
 	maxBlob := c.Int64("max-blob-bytes", c.envBytes("REGISTRY_MAX_BLOB_BYTES"), "largest single file an upload may store, in bytes; 0 for no limit (env REGISTRY_MAX_BLOB_BYTES)")
 	envEvery, envKeep, err := backupSettings(e)
@@ -119,6 +123,12 @@ func cmdServe(e *env, args []string) error {
 
 	if err := checkBackupSettings(*backupEvery, *backupKeep); err != nil {
 		return err
+	}
+	if *pullConcurrency < 1 {
+		return usagef("--pull-through-concurrency must be a whole number of at least 1; got %d", *pullConcurrency)
+	}
+	if *pullTimeout < time.Minute {
+		return usagef("--pull-through-timeout must be a duration of at least a minute, such as 12h; got %s", *pullTimeout)
 	}
 	if *syncEvery != 0 && *syncEvery < minSyncInterval {
 		return usagef("--sync-interval must be a duration of at least five minutes, such as 1h or 15m; got %s", *syncEvery)
@@ -185,6 +195,8 @@ func cmdServe(e *env, args []string) error {
 
 		PullThroughMaxFileBytes:  *pullMaxFile,
 		PullThroughMaxTotalBytes: *pullMaxTotal,
+		PullThroughConcurrency:   *pullConcurrency,
+		PullThroughTimeout:       *pullTimeout,
 		PullThroughNoStream:      !*pullStream,
 		MaxBlobBytes:             *maxBlob,
 	})
@@ -649,6 +661,25 @@ func syncSettings(e *env) (time.Duration, error) {
 		return 0, usagef("REGISTRY_SYNC_INTERVAL must be a duration of at least five minutes, such as 1h or 15m, or 0 for none; got %q", v)
 	}
 	return every, nil
+}
+
+// pullThroughSettings reads how many files pull-through fetches at once and
+// how long one may take, as their flags' defaults.
+func pullThroughSettings(e *env) (concurrency int, timeout time.Duration, err error) {
+	concurrency, timeout = server.DefaultPullThroughConcurrency, server.DefaultPullThroughTimeout
+	if v := e.getenv("REGISTRY_PULL_THROUGH_CONCURRENCY"); v != "" {
+		concurrency, err = strconv.Atoi(v)
+		if err != nil || concurrency < 1 {
+			return 0, 0, usagef("REGISTRY_PULL_THROUGH_CONCURRENCY must be a whole number of at least 1; got %q", v)
+		}
+	}
+	if v := e.getenv("REGISTRY_PULL_THROUGH_TIMEOUT"); v != "" {
+		timeout, err = time.ParseDuration(v)
+		if err != nil || timeout < time.Minute {
+			return 0, 0, usagef("REGISTRY_PULL_THROUGH_TIMEOUT must be a duration of at least a minute, such as 12h; got %q", v)
+		}
+	}
+	return concurrency, timeout, nil
 }
 
 // checkBackupSettings holds the schedule given by flags to the rules

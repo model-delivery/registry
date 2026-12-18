@@ -24,7 +24,8 @@ import (
 
 func TestPullQueueIsBounded(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	// With a token, so that every slot can be taken (slotPool).
+	ctx := withToken(context.Background())
 	p := newPuller(nil, nil, nil, 0, slog.New(slog.DiscardHandler))
 	release := make(chan struct{})
 	held := func(context.Context) error { <-release; return nil }
@@ -32,7 +33,7 @@ func TestPullQueueIsBounded(t *testing.T) {
 	// Fill every slot first, then every place in the queue. In two steps:
 	// a job counts as waiting until it holds a slot, so starting them all
 	// at once can find the queue full while slots are still being taken.
-	const total = maxConcurrentPulls + maxWaitingPulls
+	const total = defaultPullConcurrency + maxWaitingPulls
 	var wg sync.WaitGroup
 	start := func(from, to int) {
 		for i := from; i < to; i++ {
@@ -61,9 +62,9 @@ func TestPullQueueIsBounded(t *testing.T) {
 			time.Sleep(5 * time.Millisecond)
 		}
 	}
-	start(0, maxConcurrentPulls)
-	settled(maxConcurrentPulls, 0)
-	start(maxConcurrentPulls, total)
+	start(0, defaultPullConcurrency)
+	settled(defaultPullConcurrency, 0)
+	start(defaultPullConcurrency, total)
 	settled(total, maxWaitingPulls)
 
 	// One more distinct fetch is refused at once, without waiting.

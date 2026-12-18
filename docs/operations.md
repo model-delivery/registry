@@ -622,13 +622,33 @@ them. Three further bounds:
   file is refused with an error that names this setting and the
   `modelctl mirror` command that fetches the file deliberately. Listings
   and file metadata for such a file still answer.
-- At most four fetches run at a time and at most 64 more wait their turn.
+- At most four fetches run at a time (`REGISTRY_PULL_THROUGH_CONCURRENCY`
+  or `--pull-through-concurrency`; syncs of followed repositories take
+  their files from the same slots) and at most 64 more wait their turn.
   A fetch carries on after the client that started it has gone, so this
   queue is what stops a client from stacking up fetches by asking and
   hanging up. When it is full, a request that would start another fetch
   is answered `503` with `Retry-After`, saying the registry is busy
   fetching; requests for files already stored, or already being fetched,
   are not affected.
+
+  Requests without a token may start fetches in every slot but one. The
+  last is kept for syncs and for requests with a token, of any role,
+  and a request with a token that asks for a file already waiting for a
+  slot lets that fetch take it. So anonymous downloads cannot hold up
+  syncs or users with tokens; at worst those wait for each other. With
+  `REGISTRY_REQUIRE_AUTH` every request has a token, and the slots are
+  shared as before. With one slot, none is kept back. There is no bound
+  per client address: many people can share one behind a proxy.
+
+  A fetch that no client is waiting for and whose upstream has sent
+  nothing for five minutes is stopped, and its slot given back
+  (`modelregistry_pullthrough_stalled_total`); a client that asks again
+  starts a new one. A fetch that a client is waiting for, or whose
+  upstream is still sending, however slowly, is not stopped this way.
+  Every fetch is stopped once it has run for
+  `REGISTRY_PULL_THROUGH_TIMEOUT` (`--pull-through-timeout`, default
+  `12h`), which a very large file on a slow link may need raised.
 - `REGISTRY_PULL_THROUGH_MAX_TOTAL_BYTES` (or
   `--pull-through-max-total-bytes`) bounds what the registry stores, as
   far as pull-through goes; unset or `0` means no bound, as before. It is
@@ -1344,9 +1364,10 @@ not what it holds, and it does not grow with the number of models.
 | `modelregistry_pullthrough_fetches_started_total` | counter | | File fetches started. Requests for a file already being fetched join that fetch and start none. |
 | `modelregistry_pullthrough_fetches_total` | counter | `outcome` | File fetches finished: `succeeded`, `upstream` (unreachable, an error answer, a file it no longer has), `verification` (the content did not match its digest or size), `local` (the registry failed, for example a full disk), `cancelled` (the server was stopping). |
 | `modelregistry_pullthrough_fetched_bytes_total` | counter | | Bytes downloaded from the upstream by fetches that succeeded. |
-| `modelregistry_pullthrough_fetches_in_flight` | gauge | | Pull-through jobs running now (file fetches and listing lookups). At most four file fetches run at once. |
+| `modelregistry_pullthrough_fetches_in_flight` | gauge | | Pull-through jobs running now (file fetches and listing lookups). At most `REGISTRY_PULL_THROUGH_CONCURRENCY` (four) file fetches run at once. |
 | `modelregistry_pullthrough_fetches_waiting` | gauge | | Jobs waiting for a slot; at most 64. |
 | `modelregistry_pullthrough_queue_full_total` | counter | | Requests answered `503` because that queue was full. |
+| `modelregistry_pullthrough_stalled_total` | counter | | File fetches stopped because no client was waiting for them and the upstream had sent nothing for five minutes. They are also counted in `modelregistry_pullthrough_fetches_total` as `upstream`. |
 | `modelregistry_pullthrough_refused_full_total` | counter | | File fetches refused with `507` because they would take what the registry stores past `REGISTRY_PULL_THROUGH_MAX_TOTAL_BYTES`. Always `0` without that setting. |
 | `modelregistry_pullthrough_streams_started_total` | counter | | Responses that began sending a file while it was still being fetched. |
 | `modelregistry_pullthrough_streams_aborted_total` | counter | | Such responses cut off because the fetch failed, the content did not verify, or the server stopped. |

@@ -205,7 +205,10 @@ are exercised), `task build`, `task docker`.
   `Server.formValue`**, which bound their size and the time the client has
   to send them. Blob and file transfers are deliberately unbounded in
   time, and `isFileTransfer` (`limits.go`) is the list of them: every
-  other request that announces a body gets a read deadline. A new route
+  other request that announces a body gets a read deadline. A transfer's
+  deadline is lifted only once the request is let through, by the gate or
+  by a signed upload URL passing its checks (`admitTransfer`); a refused
+  one stays bounded. A new route
   whose body is model content must be added there, or slow uploads to it
   are cut off; `TestFileTransfersHaveNoBodyDeadline` is where to add the
   case.

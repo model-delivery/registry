@@ -31,12 +31,18 @@ func TestSignedUploadEnforcesTheSizeLimit(t *testing.T) {
 	if _, err := reg.CreateToken(context.Background(), "ci", registry.RoleWrite); err != nil {
 		t.Fatal(err)
 	}
+	tok, err := reg.Token(context.Background(), "ci")
+	if err != nil {
+		t.Fatal(err)
+	}
 	s := &Server{reg: reg, cfg: Config{MaxBlobBytes: 100}, log: slog.New(slog.DiscardHandler), uploadKey: newUploadKey()}
 
 	content := strings.Repeat("x", 101)
 	oid := kit.SHA256Hex(content)
 	expires := time.Now().Add(time.Hour).Unix()
-	target := fmt.Sprintf("/api/lfs/upload/%s?size=%d&expires=%d&token=ci&signature=%s", oid, len(content), expires, s.signUpload(oid, int64(len(content)), expires, "ci"))
+	grant := s.uploadGrant(tok)
+	target := fmt.Sprintf("/api/lfs/upload/%s?size=%d&expires=%d&token=ci&grant=%s&signature=%s",
+		oid, len(content), expires, grant, s.signUpload(oid, int64(len(content)), expires, grant, "ci"))
 	req := httptest.NewRequest(http.MethodPut, target, strings.NewReader(content))
 	req.SetPathValue("sha256", oid)
 	rec := httptest.NewRecorder()

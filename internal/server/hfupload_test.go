@@ -160,6 +160,8 @@ func TestLargeFileUploadURLs(t *testing.T) {
 			"a later expiry":    func(q url.Values, _ *string) { q.Set("expires", "99999999999") },
 			"another token":     func(q url.Values, _ *string) { q.Set("token", "admin") },
 			"no token":          func(q url.Values, _ *string) { q.Del("token") },
+			"another grant":     func(q url.Values, _ *string) { q.Set("grant", strings.Repeat("0", 64)) },
+			"no grant":          func(q url.Values, _ *string) { q.Del("grant") },
 			"no signature":      func(q url.Values, _ *string) { q.Del("signature") },
 			"a wrong signature": func(q url.Values, _ *string) { q.Set("signature", strings.Repeat("0", 64)) },
 		}
@@ -237,6 +239,25 @@ func TestUploadURLEndsWithItsToken(t *testing.T) {
 		in := regtest.Start(t, server.Config{AnonymousRead: true})
 		href := batch(t, in, "acme/up", content)[kit.SHA256Hex(content)]
 		if err := in.Reg.RevokeToken(ctx, "write"); err != nil {
+			t.Fatal(err)
+		}
+		refused(t, in, href)
+	})
+	t.Run("revoked, and another token created under its name", func(t *testing.T) {
+		t.Parallel()
+		in := regtest.Start(t, server.Config{AnonymousRead: true})
+		secret, err := in.Reg.CreateToken(ctx, "ci", registry.RoleWrite)
+		if err != nil {
+			t.Fatal(err)
+		}
+		in.Write = secret
+		href := batch(t, in, "acme/up", content)[kit.SHA256Hex(content)]
+		if err := in.Reg.RevokeToken(ctx, "ci"); err != nil {
+			t.Fatal(err)
+		}
+		// The newest token's row id is freed by revoking it, so the new
+		// token can be given the same id as well as the same name.
+		if _, err := in.Reg.CreateToken(ctx, "ci", registry.RoleWrite); err != nil {
 			t.Fatal(err)
 		}
 		refused(t, in, href)

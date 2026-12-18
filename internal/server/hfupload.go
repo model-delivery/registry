@@ -244,9 +244,10 @@ func (s *Server) hfLFSBatch(w http.ResponseWriter, r *http.Request, repo string)
 			continue // no actions: the client skips the upload
 		}
 		expires := s.now().Add(uploadURLTTL).Unix()
+		grant := s.uploadGrant(tok)
 		out[i].Actions = map[string]action{"upload": {
-			Href: fmt.Sprintf("%s/api/lfs/upload/%s?size=%d&expires=%d&token=%s&signature=%s",
-				baseURL(r), o.OID, o.Size, expires, url.QueryEscape(tok.Name), s.signUpload(o.OID, o.Size, expires, tok.Name)),
+			Href: fmt.Sprintf("%s/api/lfs/upload/%s?size=%d&expires=%d&token=%s&grant=%s&signature=%s",
+				baseURL(r), o.OID, o.Size, expires, url.QueryEscape(tok.Name), grant, s.signUpload(o.OID, o.Size, expires, grant, tok.Name)),
 			ExpiresIn: int(uploadURLTTL.Seconds()),
 		}}
 	}
@@ -256,14 +257,26 @@ func (s *Server) hfLFSBatch(w http.ResponseWriter, r *http.Request, repo string)
 }
 
 // signUpload authorises one upload: this digest, this size, until expires,
-// on behalf of the token called tokenName. The client sends the file to the
-// signed URL without its token (on the Hub that URL is the object store's),
-// so the URL itself carries the grant. Naming the token in it lets the
-// grant end when the token does. The name comes last in the signed text,
-// so nothing in it can pass for another field.
-func (s *Server) signUpload(oid string, size, expires int64, tokenName string) string {
+// on behalf of the token called tokenName whose uploadGrant is grant. The
+// client sends the file to the signed URL without its token (on the Hub that
+// URL is the object store's), so the URL itself carries the grant. Naming
+// the token in it lets the grant end when the token does, and the grant
+// ties it to that one token rather than to its name: a token revoked and
+// created again under the same name is another token, and the URLs issued
+// to the first do not work for the second. The name comes last in the
+// signed text, so nothing in it can pass for another field.
+func (s *Server) signUpload(oid string, size, expires int64, grant, tokenName string) string {
 	mac := hmac.New(sha256.New, s.uploadKey)
-	fmt.Fprintf(mac, "lfs-upload\n%s\n%d\n%d\n%s", oid, size, expires, tokenName)
+	fmt.Fprintf(mac, "lfs-upload\n%s\n%d\n%d\n%s\n%s", oid, size, expires, grant, tokenName)
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// uploadGrant names the token tok in an upload URL by what tells it apart
+// from every other token of its name (registry.Token.Fingerprint), keyed
+// with the signing key so that the URL shows nothing of it.
+func (s *Server) uploadGrant(tok registry.Token) string {
+	mac := hmac.New(sha256.New, s.uploadKey)
+	fmt.Fprintf(mac, "lfs-upload-token\n%s", tok.Fingerprint)
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
@@ -275,8 +288,8 @@ func (s *Server) hfLFSUpload(w http.ResponseWriter, r *http.Request) {
 	size, errSize := strconv.ParseInt(q.Get("size"), 10, 64)
 	expires, errExp := strconv.ParseInt(q.Get("expires"), 10, 64)
 	given, errSig := hex.DecodeString(q.Get("signature"))
-	tokenName := q.Get("token")
-	want, _ := hex.DecodeString(s.signUpload(oid, size, expires, tokenName))
+	tokenName, grant := q.Get("token"), q.Get("grant")
+	want, _ := hex.DecodeString(s.signUpload(oid, size, expires, grant, tokenName))
 	if errSize != nil || errExp != nil || errSig != nil || !hmac.Equal(given, want) {
 		hfError(w, http.StatusForbidden, "this upload URL is not valid: ask the registry for a new one")
 		return
@@ -286,10 +299,13 @@ func (s *Server) hfLFSUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The URL is only as good as the token it was issued to: revoking the
-	// token, or taking the write role from it, ends its uploads in flight.
+	// token, or taking the write role from it, ends its uploads in flight,
+	// and a new token given the same name is not the one it was issued to.
 	tok, err := s.reg.Token(r.Context(), tokenName)
 	switch {
-	case errors.Is(err, registry.ErrTokenNotFound), err == nil && !tok.Role.Allows(registry.RoleWrite):
+	case errors.Is(err, registry.ErrTokenNotFound),
+		err == nil && !hmac.Equal([]byte(s.uploadGrant(tok)), []byte(grant)),
+		err == nil && !tok.Role.Allows(registry.RoleWrite):
 		hfError(w, http.StatusForbidden, "the access token this upload URL was issued to has been revoked or no longer has the write role: start the upload again with a current token")
 		return
 	case err != nil:

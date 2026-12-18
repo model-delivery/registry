@@ -232,8 +232,10 @@ token in the request, because clients send to it as they would to a hub's
 object store. The URL itself is the grant: it is signed with a key made at
 server start, names the digest, the size and the token it was issued to,
 expires after twelve hours, and stops working when that token is revoked
-or loses the write role. What arrives is still verified against the
-digest.
+or loses the write role. It is bound to that one token, not to its name:
+a token revoked and then created again under the same name is another
+token, and the URLs issued to the first do not work for it. What arrives
+is still verified against the digest.
 
 Clients with the `hf_xet` package send large files through the Hub's Xet
 protocol, which the registry does not speak; `docs/compatibility.md` says

@@ -262,7 +262,7 @@ What an upload does and does not do:
 | `POST /api/repos/create` | `type` of `model` (or none) or `dataset`; `space` is refused. `409` if the repository exists, which `exist_ok` clients accept |
 | `POST /api/models/{repo}/preupload/{branch}` | Files up to 10 MiB are sent inline, larger ones through the large-file protocol |
 | `POST /{repo}.git/info/lfs/objects/batch` | git-lfs batch API, `upload` operation, `basic` transfer. Returns a signed, expiring URL per object, or nothing for an object already stored |
-| `PUT /api/lfs/upload/{sha256}` | The signed URL. Accepts only the bytes it was issued for, for up to 12 hours, and only while the token that asked for it still exists and has the write role |
+| `PUT /api/lfs/upload/{sha256}` | The signed URL. Accepts only the bytes it was issued for, for up to 12 hours, and only while the token that asked for it still exists and has the write role (that token: not another created later under its name) |
 | `POST /api/models/{repo}/commit/{branch}` | Line-delimited commit: `file`, `lfsFile`, `deletedFile`, `deletedFolder`. `412` if `parentCommit` is no longer the branch's revision; `409`, with the reason, for any other conflict (a branch whose upstream files were never fetched, a tag named as the branch) |
 | `POST /api/models/{repo}/branch/{branch}` | Creates the branch from `startingPoint` (default `main`). On a repository with no revision yet it succeeds and creates nothing: the branch comes into being with its first commit |
 | `POST /api/validate-yaml` | Always accepts; the registry stores `README.md` as a file |

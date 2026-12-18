@@ -826,6 +826,12 @@ type Token struct {
 	Name      string    `json:"name"`
 	Role      Role      `json:"role"`
 	CreatedAt time.Time `json:"created_at"`
+	// Fingerprint tells this token apart from any other that has had or
+	// will have its name: it is the stored hash of its secret, set by
+	// Authenticate and Token. A token revoked and created again under the
+	// same name has another one, where its row id may be the same (SQLite
+	// reuses the highest id once it is freed). It is never encoded.
+	Fingerprint string `json:"-"`
 }
 
 func hashToken(secret string) string {
@@ -896,9 +902,9 @@ func (r *Registry) Authenticate(ctx context.Context, secret string) (tok Token, 
 	if secret == "" {
 		return Token{}, false, nil
 	}
-	var t Token
+	t := Token{Fingerprint: hashToken(secret)}
 	var created string
-	err = r.db.QueryRowContext(ctx, "SELECT name, role, created_at FROM tokens WHERE hash = ?", hashToken(secret)).
+	err = r.db.QueryRowContext(ctx, "SELECT name, role, created_at FROM tokens WHERE hash = ?", t.Fingerprint).
 		Scan(&t.Name, &t.Role, &created)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Token{}, false, nil
@@ -916,7 +922,7 @@ func (r *Registry) Authenticate(ctx context.Context, secret string) (tok Token, 
 func (r *Registry) Token(ctx context.Context, name string) (Token, error) {
 	t := Token{Name: name}
 	var created string
-	err := r.db.QueryRowContext(ctx, "SELECT role, created_at FROM tokens WHERE name = ?", name).Scan(&t.Role, &created)
+	err := r.db.QueryRowContext(ctx, "SELECT role, created_at, hash FROM tokens WHERE name = ?", name).Scan(&t.Role, &created, &t.Fingerprint)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Token{}, fmt.Errorf("%w: %s", ErrTokenNotFound, name)
 	}

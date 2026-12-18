@@ -62,7 +62,7 @@ func TestTypedNamesKeepTheirWireValues(t *testing.T) {
 		v    any
 		want string
 	}{
-		{"token", Token{Name: "ci", Role: RoleWrite, CreatedAt: at},
+		{"token", Token{Name: "ci", Role: RoleWrite, CreatedAt: at, Fingerprint: "ab12"},
 			`{"name":"ci","role":"write","created_at":"2026-11-18T12:00:00Z"}`},
 		{"read role", Token{Role: RoleRead, CreatedAt: at}, `{"name":"","role":"read","created_at":"2026-11-18T12:00:00Z"}`},
 		{"admin role", Token{Role: RoleAdmin, CreatedAt: at}, `{"name":"","role":"admin","created_at":"2026-11-18T12:00:00Z"}`},

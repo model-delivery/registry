@@ -316,6 +316,9 @@ func (s *Server) hfLFSUpload(w http.ResponseWriter, r *http.Request) {
 		s.hfFail(w, r, err)
 		return
 	}
+	// The URL holds: this is the upload of a token with the write role, and
+	// it may take as long as it takes.
+	admitTransfer(w, r)
 	// Streamed to storage and hashed on the way; rejected unless it is
 	// exactly the bytes the URL was issued for.
 	info, err := s.reg.PutBlob(r.Context(), r.Body, blob.Expect{SHA256: oid, Size: size})

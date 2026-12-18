@@ -604,6 +604,11 @@ func (s *Server) gate(minimum registry.Role, style errorStyle, h http.HandlerFun
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		held := s.identity(r).Role
 		if held.Allows(minimum) || (minimum == registry.RoleRead && s.cfg.AnonymousRead) {
+			if minimum != registry.RoleRead {
+				// Only a request with a token of the role a write needs has its
+				// upload's body untimed (limits.go).
+				admitTransfer(w, r)
+			}
 			h(w, r)
 			return
 		}

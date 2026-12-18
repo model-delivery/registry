@@ -57,7 +57,8 @@ func (s *Server) bodyTimeout() time.Duration {
 }
 
 // guardBodies gives every request that announces a body the body timeout
-// to send it, unless the request is a file transfer.
+// to send it. A file transfer has the deadline lifted once it has been let
+// through (admitTransfer); until then it is held to it like any other.
 //
 // The handlers that read a small body set this deadline themselves, and
 // lift it (smallBody). This covers the rest: a route that reads no body, a
@@ -66,7 +67,9 @@ func (s *Server) bodyTimeout() time.Duration {
 // answers, so without a deadline a client that announces a body and never
 // sends it holds its connection for as long as it likes, on any route and
 // without a token. With one, that read gives up and the connection is
-// closed after the answer.
+// closed after the answer. That holds for a refused upload too: the server
+// reads at most 256 KiB of what is left, within the deadline, and then
+// closes the connection.
 //
 // A request without a body is left alone: downloads and other long
 // responses are not timed.
@@ -75,17 +78,33 @@ func (s *Server) bodyTimeout() time.Duration {
 // clock: a connection's deadline is compared with the real time.
 func (s *Server) guardBodies(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.ContentLength != 0 && !isFileTransfer(r) {
+		if r.ContentLength != 0 {
 			_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(s.bodyTimeout()))
 		}
 		next.ServeHTTP(w, r)
 	})
 }
 
+// admitTransfer lifts the body deadline from a file transfer (isFileTransfer)
+// that has been let through, so that its upload takes as long as it takes.
+// It is called in two places only: by the gate, for a request it lets
+// through to a route that needs at least the write role, and by the signed
+// upload URL's handler once the signature, its expiry and its token have
+// been checked. A request let through only by an open registry's anonymous
+// read never has it lifted, and neither does one that is refused: an
+// anonymous client cannot keep a connection busy by trickling a body the
+// registry will not use.
+func admitTransfer(w http.ResponseWriter, r *http.Request) {
+	if r.ContentLength != 0 && isFileTransfer(r) {
+		_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
+	}
+}
+
 // isFileTransfer reports whether r is one of the requests whose body is
-// model content and may take as long as it takes: an upload of one file
-// (both upload routes are PUT, and nothing small is sent with PUT), or a
-// Hugging Face commit, which carries an upload's small files.
+// model content and may take as long as it takes, once it has been let
+// through (admitTransfer): an upload of one file (both upload routes are
+// PUT, and nothing small is sent with PUT), or a Hugging Face commit, which
+// carries an upload's small files.
 func isFileTransfer(r *http.Request) bool {
 	switch r.Method {
 	case http.MethodPut:

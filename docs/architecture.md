@@ -724,7 +724,12 @@ request body is small and is held to that: `limits.go` bounds the size of
 JSON bodies and forms and gives the client thirty seconds to send them,
 and a request that announces a body to a route that reads none is not
 waited on for longer than that. The list of routes that count as file
-transfers is one function, `isFileTransfer`. A download carries no body,
+transfers is one function, `isFileTransfer`. Their body starts with the
+deadline like any other, and it is lifted (`admitTransfer`) only once the
+request has been let through: by the gate, to a route that needs the
+write role, or by the signed upload URL's own checks. A refused upload is
+answered within the deadline and its connection closed, so it cannot be
+used to hold a connection without a token. A download carries no body,
 so no deadline is set for it, whether it is served from the store or sent
 while the file is fetched.
 

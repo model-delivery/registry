@@ -400,6 +400,59 @@ func TestFileTransfersHaveNoBodyDeadline(t *testing.T) {
 			t.Fatalf("status %d (%s)", resp.StatusCode, body(t, resp))
 		}
 	})
+
+	// The exemption is for a transfer that has been let through. One that is
+	// refused, or that an open registry's anonymous read lets through to a
+	// route that takes no upload, keeps the deadline: a client that trickles
+	// its body is answered, and its connection closed, within it.
+	content := strings.Repeat("refused upload ", 100)
+	refused := []struct {
+		name, method, path, token string
+		want                      int
+	}{
+		{"an upload through the registry API without a token", http.MethodPut, "/api/v1/blobs/" + kit.SHA256Hex(content), "", http.StatusUnauthorized},
+		{"an upload through the registry API with the read role", http.MethodPut, "/api/v1/blobs/" + kit.SHA256Hex(content), in.Read, http.StatusForbidden},
+		{"a large-file upload with a forged signature", http.MethodPut,
+			"/api/lfs/upload/" + kit.SHA256Hex(content) + "?size=1500&expires=99999999999&token=write&grant=00&signature=" + strings.Repeat("ab", 32), "", http.StatusForbidden},
+		{"a commit without a token", http.MethodPost, "/api/models/acme/slow-commit/commit/main", "", http.StatusUnauthorized},
+		{"a commit to a dataset with the read role", http.MethodPost, "/api/datasets/acme/slow-commit/commit/main", in.Read, http.StatusForbidden},
+		{"a PUT to a file's address, which anonymous read lets through", http.MethodPut, "/acme/slow/resolve/main/a.bin", "", http.StatusMethodNotAllowed},
+		{"a PUT to a path that does not exist", http.MethodPut, "/no/such/path/at/all/here", "", http.StatusNotFound},
+	}
+	for _, tc := range refused {
+		t.Run("refused: "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			conn, err := net.Dial("tcp", strings.TrimPrefix(in.URL, "http://"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = conn.Close() }()
+			auth := ""
+			if tc.token != "" {
+				auth = "Authorization: Bearer " + tc.token + "\r\n"
+			}
+			// A chunked body, so the server cannot know how much is left: one
+			// chunk, and then nothing, for as long as the server will wait.
+			fmt.Fprintf(conn, "%s %s HTTP/1.1\r\nHost: registry\r\n%sTransfer-Encoding: chunked\r\n\r\n4\r\nslow\r\n", tc.method, tc.path, auth)
+			// Reached only if the server waits for the body without bound.
+			_ = conn.SetReadDeadline(time.Now().Add(20 * time.Second))
+			br := bufio.NewReader(conn)
+			resp, err := http.ReadResponse(br, nil)
+			if err != nil {
+				t.Fatalf("no answer while the body was trickled: %v", err)
+			}
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode != tc.want {
+				t.Fatalf("status %d, want %d", resp.StatusCode, tc.want)
+			}
+			// The server gives up on the rest of the body and closes the
+			// connection: the client reads its end, not the test's deadline.
+			if _, err := io.Copy(io.Discard, br); err != nil {
+				t.Fatalf("the connection was not closed after the answer: %v", err)
+			}
+		})
+	}
 }
 
 // The deadline is for the request body only. A response that takes longer

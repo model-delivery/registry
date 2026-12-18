@@ -1562,8 +1562,12 @@ might go back.
 ## Limits on what a request may send
 
 File transfers have no time limit, because model files are large. By
-default they have no size limit either. Everything else a client sends is
-small, and is held to that:
+default they have no size limit either. That applies to a transfer once
+the registry has let it through: a token with the write role on an upload
+route, or a signed upload URL that holds. Until then, and for a transfer
+that is refused, the body is held to the 30 seconds below like any other,
+and a refused client cannot keep its connection by sending its body
+slowly. Everything else a client sends is small, and is held to that:
 
 | What | Limit |
 |---|---|
@@ -1572,7 +1576,7 @@ small, and is held to that:
 | A commit from a Hugging Face client (`hf upload`, `create_commit`) | 4 GiB for the whole request, which carries only the files of 10 MiB or less; larger files travel separately and are not counted. |
 | A JSON request to the API | 64 MiB, and the body must arrive within 30 seconds. |
 | A web UI form | 64 KiB, and the body must arrive within 30 seconds. |
-| Any other request that announces a body (one to a route that reads none, or that is refused) | The server waits at most 30 seconds for it, then answers and closes the connection. |
+| Any other request that announces a body (one to a route that reads none, or that is refused, an upload among them) | The server reads at most 256 KiB of it, for at most 30 seconds, then answers and closes the connection. |
 
 `REGISTRY_MAX_BLOB_BYTES` applies to every way of uploading: `modelctl
 push`, `PUT /api/v1/blobs`, and both the small-file and large-file paths of

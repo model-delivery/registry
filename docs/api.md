@@ -16,7 +16,8 @@ other Hugging Face compatible ones are described in
   low. The other statuses are listed under [Statuses](#statuses).
 - **Request bodies**: a JSON body may be at most 64 MiB and must arrive
   within 30 seconds, or the request is refused with `400`. File uploads
-  have no time limit. If the operator has set `REGISTRY_MAX_BLOB_BYTES`, a
+  have no time limit once their token has been accepted; an upload that is
+  refused is held to the 30 seconds as well. If the operator has set `REGISTRY_MAX_BLOB_BYTES`, a
   larger file is refused with `413`.
 - **Unknown fields are refused.** A JSON body with a field these routes do
   not define is answered `400`, naming the field, and nothing is done. A

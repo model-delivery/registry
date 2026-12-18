@@ -525,3 +525,30 @@ func TestRepositoryListingTotals(t *testing.T) {
 		}
 	}
 }
+
+// The registry's own API refuses a JSON body with a field it does not
+// read, so a misspelt option is not silently ignored. The Hugging Face
+// routes accept one, since its clients send more than the registry reads.
+func TestUnknownJSONFieldsByAPI(t *testing.T) {
+	t.Parallel()
+	in := regtest.Start(t, server.Config{})
+	tests := []struct {
+		name, path, token, body string
+		status                  int
+		says                    string
+	}{
+		{"registry API", "/api/v1/tokens", in.Admin, `{"name":"ci","role":"read","colour":"red"}`, http.StatusBadRequest, `unknown field \"colour\"`},
+		{"Hugging Face route", "/api/repos/create", in.Write, `{"name":"tiny","organization":"acme","private":false,"colour":"red"}`, http.StatusOK, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			resp := do(t, http.MethodPost, in.URL+tc.path, tc.token, strings.NewReader(tc.body), map[string]string{"Content-Type": "application/json"})
+			defer func() { _ = resp.Body.Close() }()
+			body, _ := io.ReadAll(resp.Body)
+			if resp.StatusCode != tc.status || !strings.Contains(string(body), tc.says) {
+				t.Fatalf("%d %s; want %d saying %q", resp.StatusCode, body, tc.status, tc.says)
+			}
+		})
+	}
+}

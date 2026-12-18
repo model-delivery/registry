@@ -71,10 +71,6 @@ var errShuttingDown = errors.New("the registry is shutting down; try again in a 
 // upstream's failure (errUpstream): it stopped sending.
 var errFetchStalled = fmt.Errorf("the upstream sent nothing for %s while no client was waiting for the file, so the fetch was stopped; ask for the file again", pullStallTimeout)
 
-// errNotFromUpstream refuses to fetch into a repository that was created in
-// this registry (by a push or an upload) and not from the upstream.
-var errNotFromUpstream = errors.New("this repository was not created from the upstream")
-
 // errFileTooLarge refuses a file over the operator's pull-through limit.
 type errFileTooLarge struct {
 	repo, path  string // repo is the repository's key
@@ -273,6 +269,15 @@ func newPuller(reg *registry.Registry, upstreams *mirror.Upstreams, allow []stri
 	}
 }
 
+// gauges is what the coordinator is doing now, for the metrics: the jobs
+// running (waiting for a slot or not), those waiting, and the files it
+// distrusts.
+func (p *puller) gauges() (running, waiting, distrusted int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.running, p.waiting, len(p.distrusted)
+}
+
 // allowed reports whether the repository with key repo may be fetched on
 // demand. With no patterns configured, every repository may, models and
 // datasets. The patterns are those of mirror.MatchAny, which an upstream's
@@ -282,20 +287,11 @@ func (p *puller) allowed(repo string) bool {
 	return len(p.allow) == 0 || mirror.MatchAny(p.allow, repo)
 }
 
-// share runs a file fetch once per key however many callers ask for it at
-// the same time, on the server's lifetime, and lets each caller wait only
-// as long as its own ctx lives. A new job is refused with errPullBusy while
-// maxWaitingPulls others are waiting for a slot; joining a job that already
-// exists is never refused.
-func (p *puller) share(ctx context.Context, key string, work func(ctx context.Context) error) error {
-	_, err := shareJob(ctx, p, p.fileJobs, p.slots, key, newJob[struct{}](), func(ctx context.Context) (struct{}, error) {
-		return struct{}{}, work(ctx)
-	})
-	return err
-}
-
-// shareListing is share for a revision listing, which takes its slot from
-// the listings' own pool and yields the id the revision is stored under.
+// shareListing runs the fetch of a revision listing once per key however
+// many callers ask for it at the same time, on the server's lifetime, and
+// lets each caller wait only as long as its own ctx lives. It takes its
+// slot from the listings' own pool and yields the id the revision is
+// stored under.
 func (p *puller) shareListing(ctx context.Context, key string, work func(ctx context.Context) (string, error)) (string, error) {
 	fresh := newJob[string]()
 	fresh.started = p.m.listingsStarted
@@ -303,7 +299,7 @@ func (p *puller) shareListing(ctx context.Context, key string, work func(ctx con
 	return shareJob(ctx, p, p.listingJobs, p.listings, key, fresh, work)
 }
 
-// shareJob is what share and shareListing have in common: it joins the job
+// shareJob is what every shared job has in common: it joins the job
 // for key among jobs, or starts fresh as that job, taking its slot from
 // pool, and waits for the result as long as ctx lives.
 func shareJob[T any](ctx context.Context, p *puller, jobs map[string]*pullJob[T], pool *slotPool, key string, fresh *pullJob[T], work func(ctx context.Context) (T, error)) (T, error) {
@@ -642,7 +638,7 @@ func (p *puller) fetchFile(ctx context.Context, c registry.Commit, f registry.Fi
 		return nil, err
 	}
 	if repo.Upstream == "" {
-		return nil, errNotFromUpstream
+		return nil, fmt.Errorf("%w: %s", registry.ErrLocalRepo, c.Key())
 	}
 	if p.maxFileBytes > 0 && f.Size > p.maxFileBytes {
 		return nil, errFileTooLarge{repo: c.Key(), path: f.Path, size: f.Size, limit: p.maxFileBytes}
@@ -671,7 +667,7 @@ func (p *puller) fetchFile(ctx context.Context, c registry.Commit, f registry.Fi
 		}
 	}
 	return joinJob(ctx, p, p.fileJobs, p.slots, c.Key()+"@"+c.SHA+":"+f.Path, job, func(ctx context.Context) (struct{}, error) {
-		started := p.now()
+		started := time.Now() // a duration is real time, not the server's clock
 		downloaded, err := mirror.FetchFileWatched(ctx, p.upstreams, p.reg, c, f, job.tail, job.progress)
 		if err != nil {
 			p.log.WarnContext(ctx, "pull-through could not fetch a file", "repo", c.Key(), "sha", c.SHA, "path", f.Path, "error", err)
@@ -684,7 +680,7 @@ func (p *puller) fetchFile(ctx context.Context, c registry.Commit, f registry.Fi
 			p.mu.Unlock()
 		}
 		p.log.InfoContext(ctx, "pull-through fetched a file", "repo", c.Key(), "sha", c.SHA, "path", f.Path, "bytes", f.Size,
-			"took", p.now().Sub(started).Round(time.Millisecond))
+			"took", time.Since(started).Round(time.Millisecond))
 		return struct{}{}, nil
 	})
 }

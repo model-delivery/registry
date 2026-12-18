@@ -19,6 +19,19 @@ import (
 	"github.com/model-delivery/registry/internal/registry"
 )
 
+// share runs a file fetch once per key however many callers ask for it at
+// the same time, on the server's lifetime, and lets each caller wait only
+// as long as its own ctx lives. A new job is refused with errPullBusy while
+// maxWaitingPulls others are waiting for a slot; joining a job that already
+// exists is never refused. It is shareJob for a file, with work of the
+// tests' own instead of a fetch.
+func (p *puller) share(ctx context.Context, key string, work func(ctx context.Context) error) error {
+	_, err := shareJob(ctx, p, p.fileJobs, p.slots, key, newJob[struct{}](), func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, work(ctx)
+	})
+	return err
+}
+
 // These tests reach inside the pull-through coordinator, because filling
 // its queue from outside would need dozens of slow upstream downloads.
 

@@ -45,7 +45,7 @@ func repoParam(r *http.Request, typ registry.RepoType) string {
 }
 
 func (s *Server) decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {
-	if err := s.readJSON(w, r, maxJSONBytes, v, true); err != nil {
+	if err := s.readStrictJSON(w, r, maxJSONBytes, v); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
 		return false
 	}
@@ -282,7 +282,7 @@ func (s *Server) apiPutBlob(w http.ResponseWriter, r *http.Request) {
 	}
 	body := io.Reader(r.Body)
 	if s.cfg.MaxBlobBytes > 0 {
-		if over, err := s.blobTooLarge(r.ContentLength); over {
+		if err := s.blobTooLarge(r.ContentLength); err != nil {
 			s.fail(w, r, err)
 			return
 		}
@@ -368,7 +368,7 @@ func (s *Server) mirror(w http.ResponseWriter, r *http.Request, rebind bool) {
 	}
 
 	emit, events, done := s.mirrorStream(w)
-	started := s.now()
+	started := time.Now() // a duration is real time, not the server's clock
 	// The last event Execute sends on success is the "done" line.
 	s.m.mirrorsStarted.Inc()
 	res, err := plan.ExecuteWith(r.Context(), s.reg, mirror.Options{
@@ -385,7 +385,7 @@ func (s *Server) mirror(w http.ResponseWriter, r *http.Request, rebind bool) {
 	s.m.mirrorBytes.Add(res.DownloadedBytes)
 	s.m.commits.With(sourceMirror).Inc()
 	s.log.InfoContext(r.Context(), "mirror complete", "repo", res.Repo, "sha", res.SHA, "files", res.Files, "upstream", plan.UpstreamPosition(),
-		"downloaded_bytes", res.DownloadedBytes, "reused_bytes", res.ReusedBytes, "took", s.now().Sub(started).Round(time.Millisecond))
+		"downloaded_bytes", res.DownloadedBytes, "reused_bytes", res.ReusedBytes, "took", time.Since(started).Round(time.Millisecond))
 }
 
 // mirrorStream starts the answer to a mirror request that has begun: a
@@ -395,15 +395,7 @@ func (s *Server) mirror(w http.ResponseWriter, r *http.Request, rebind bool) {
 func (s *Server) mirrorStream(w http.ResponseWriter) (emit func(any), events chan<- mirror.Event, done <-chan struct{}) {
 	// From here the response is a stream of JSON lines; failures are
 	// reported as a final {"event":"error"} line.
-	w.Header().Set("Content-Type", "application/x-ndjson")
-	w.Header().Set("X-Accel-Buffering", "no")
-	w.WriteHeader(http.StatusOK)
-	rc := http.NewResponseController(w)
-	enc := json.NewEncoder(w)
-	emit = func(e any) {
-		_ = enc.Encode(e)
-		_ = rc.Flush()
-	}
+	emit = streamLines(w)
 	// Progress callbacks arrive from several goroutines; serialise writes.
 	queue := make(chan mirror.Event, mirrorEventBuffer)
 	finished := make(chan struct{})
@@ -414,6 +406,22 @@ func (s *Server) mirrorStream(w http.ResponseWriter) (emit func(any), events cha
 		}
 	}()
 	return emit, queue, finished
+}
+
+// streamLines begins an answer that is a stream of JSON lines (NDJSON),
+// sent on as each is written, and returns the function that writes one.
+// The status is 200 from here on: a failure is a line of the stream. The
+// function is not safe for concurrent use.
+func streamLines(w http.ResponseWriter) func(any) {
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	rc := http.NewResponseController(w)
+	enc := json.NewEncoder(w)
+	return func(v any) {
+		_ = enc.Encode(v)
+		_ = rc.Flush()
+	}
 }
 
 // mirrorAllRefs answers a mirror request for every branch and tag of the
@@ -433,7 +441,7 @@ func (s *Server) mirrorAllRefs(w http.ResponseWriter, r *http.Request, up *mirro
 		return
 	}
 	emit, events, done := s.mirrorStream(w)
-	started := s.now()
+	started := time.Now() // a duration is real time, not the server's clock
 	s.m.mirrorsStarted.Inc()
 	res, err := mirror.MirrorRefsFrom(r.Context(), up, s.reg, key, registry.FollowSpec{AllRefs: true}, listed, mirror.Options{
 		Concurrency: mirror.DefaultConcurrency,
@@ -458,7 +466,7 @@ func (s *Server) mirrorAllRefs(w http.ResponseWriter, r *http.Request, up *mirro
 		s.m.commits.With(sourceMirror).Inc()
 	}
 	s.log.InfoContext(r.Context(), "mirror of every ref complete", "repo", key, "upstream", listed.From, "refs", len(res.Refs), "failed", len(res.Failed()),
-		"downloaded_bytes", res.DownloadedBytes, "reused_bytes", res.ReusedBytes, "took", s.now().Sub(started).Round(time.Millisecond))
+		"downloaded_bytes", res.DownloadedBytes, "reused_bytes", res.ReusedBytes, "took", time.Since(started).Round(time.Millisecond))
 	emit(res.DoneEvent())
 }
 
@@ -531,13 +539,16 @@ func (s *Server) apiGC(w http.ResponseWriter, r *http.Request) {
 	s.answerFreed(r.Context(), w, res, err, gcWarning)
 }
 
+// verifyEvent is the kind of a line of a verify run's progress.
+type verifyEvent string
+
 // The lines of a verify run's progress, in the order they are sent: one
 // start, a blob for each stored file, then done or error.
 const (
-	verifyStart = "start"
-	verifyBlob  = "blob"
-	verifyDone  = "done"
-	verifyError = "error"
+	verifyStart verifyEvent = "start"
+	verifyBlob  verifyEvent = "blob"
+	verifyDone  verifyEvent = "done"
+	verifyError verifyEvent = "error"
 )
 
 // apiVerify re-reads every stored blob and streams what it finds as JSON
@@ -551,23 +562,15 @@ func (s *Server) apiVerify(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	w.Header().Set("Content-Type", "application/x-ndjson")
-	w.Header().Set("X-Accel-Buffering", "no")
-	w.WriteHeader(http.StatusOK)
-	rc := http.NewResponseController(w)
-	enc := json.NewEncoder(w)
-	emit := func(v any) {
-		_ = enc.Encode(v)
-		_ = rc.Flush()
-	}
+	emit := streamLines(w)
 	emit(map[string]any{"event": verifyStart, "blobs": blobs, "bytes": bytes})
-	started := s.now()
+	started := time.Now() // a duration is real time, not the server's clock
 	res, err := s.reg.Verify(r.Context(), func(c registry.BlobCheck) {
 		if c.Status != registry.BlobOK {
 			s.log.WarnContext(r.Context(), "stored file failed verification", "sha256", c.SHA256, "status", c.Status, "detail", c.Detail, "repos", c.Repos)
 		}
 		emit(struct {
-			Event string `json:"event"`
+			Event verifyEvent `json:"event"`
 			registry.BlobCheck
 		}{verifyBlob, c})
 	})
@@ -580,9 +583,9 @@ func (s *Server) apiVerify(w http.ResponseWriter, r *http.Request) {
 		emit(map[string]any{"event": verifyError, "error": msg})
 		return
 	}
-	s.log.InfoContext(r.Context(), "verify complete", "blobs", res.Blobs, "bytes", res.Bytes, "failed", res.Failed, "took", s.now().Sub(started).Round(time.Millisecond))
+	s.log.InfoContext(r.Context(), "verify complete", "blobs", res.Blobs, "bytes", res.Bytes, "failed", res.Failed, "took", time.Since(started).Round(time.Millisecond))
 	emit(struct {
-		Event string `json:"event"`
+		Event verifyEvent `json:"event"`
 		registry.VerifyResult
 	}{verifyDone, res})
 }

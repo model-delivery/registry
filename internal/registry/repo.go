@@ -437,6 +437,14 @@ type CommitSummary struct {
 	Bytes int64 `json:"bytes"`
 }
 
+// HasRevisions reports whether a repository has any revision, without
+// reading them.
+func (r *Registry) HasRevisions(ctx context.Context, repo Repo) (bool, error) {
+	var has bool
+	err := r.db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM commits WHERE repo_id = ?)", repo.ID).Scan(&has)
+	return has, err
+}
+
 // Commits lists a repository's revisions, newest first.
 func (r *Registry) Commits(ctx context.Context, repo Repo) ([]CommitSummary, error) {
 	rows, err := r.db.QueryContext(ctx, `SELECT c.id, c.repo_id, r.name, r.type, c.sha, c.parent, c.message, c.source, c.upstream, c.upstream_info, c.created_at,

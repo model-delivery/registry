@@ -263,10 +263,7 @@ func (y *syncer) start(origin logIDs, key string) (*syncJob, error) {
 // server's lifetime, with what the check's log lines carry.
 func (y *syncer) run(ctx context.Context, key string) syncResult {
 	typ, name := registry.SplitRepoKey(key)
-	res := syncResult{Name: name, Type: typ}
-	if typ == registry.TypeModel {
-		res.Type = ""
-	}
+	res := syncResult{Name: name, Type: typ} // a model's type is left out (omitzero)
 	select {
 	case y.turns <- struct{}{}:
 		defer func() { <-y.turns }()

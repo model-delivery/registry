@@ -152,14 +152,21 @@ func (s *Server) smallBody(w http.ResponseWriter, r *http.Request, limit int64, 
 	return err
 }
 
-// readJSON decodes a small JSON request body into v. With strict, unknown
-// fields are an error.
-func (s *Server) readJSON(w http.ResponseWriter, r *http.Request, limit int64, v any, strict bool) error {
+// readJSON decodes a small JSON request body into v. Fields v does not
+// have are passed over: Hugging Face clients send more than the registry
+// reads.
+func (s *Server) readJSON(w http.ResponseWriter, r *http.Request, limit int64, v any) error {
+	return s.smallBody(w, r, limit, func(body io.ReadCloser) error {
+		return json.NewDecoder(body).Decode(v)
+	})
+}
+
+// readStrictJSON is readJSON for the registry's own API, where a field v
+// does not have is an error: a misspelt option is refused, not ignored.
+func (s *Server) readStrictJSON(w http.ResponseWriter, r *http.Request, limit int64, v any) error {
 	return s.smallBody(w, r, limit, func(body io.ReadCloser) error {
 		dec := json.NewDecoder(body)
-		if strict {
-			dec.DisallowUnknownFields()
-		}
+		dec.DisallowUnknownFields()
 		return dec.Decode(v)
 	})
 }
@@ -198,14 +205,14 @@ type errTooLarge struct{ msg string }
 
 func (e errTooLarge) Error() string { return e.msg }
 
-// blobTooLarge reports whether size is over the operator's limit for one
-// uploaded file, and the error to answer with if so.
-func (s *Server) blobTooLarge(size int64) (bool, error) {
+// blobTooLarge is the error to answer with when size is over the
+// operator's limit for one uploaded file, and nil when it is not.
+func (s *Server) blobTooLarge(size int64) error {
 	limit := s.cfg.MaxBlobBytes
 	if limit <= 0 || size <= limit {
-		return false, nil
+		return nil
 	}
-	return true, s.blobLimitError()
+	return s.blobLimitError()
 }
 
 func (s *Server) blobLimitError() error {

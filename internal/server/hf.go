@@ -503,7 +503,7 @@ func (s *Server) hfResolve(w http.ResponseWriter, r *http.Request, repo, rev, fi
 			switch {
 			case errors.As(err, new(errFileTooLarge)):
 				hfError(w, http.StatusForbidden, err.Error())
-			case errors.Is(err, errNotFromUpstream):
+			case errors.Is(err, registry.ErrLocalRepo):
 				writeHFError(w, http.StatusNotFound, hfCodeEntryNotFound, fmt.Sprintf(
 					"%s is listed in this revision but was never fetched, and %s was created in this registry, so pull-through does not fetch into it: run `%s`", filePath, repo, mirrorCommand(repo)), nil)
 			default:

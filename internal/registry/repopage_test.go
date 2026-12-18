@@ -163,3 +163,36 @@ func queryPlan(t *testing.T, r *Registry, q RepoQuery) []string {
 
 // aliases are the names the listing's statement gives the tables.
 var aliases = map[string]string{"commits": "c", "files": "f", "blobs": "b"}
+
+// HasRevisions tells an empty repository from one with revisions, and one
+// repository's revisions are not another's, even of the same name.
+func TestHasRevisions(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := open(t)
+	for _, key := range []string{"acme/empty", "datasets/acme/model"} {
+		if _, err := r.CreateRepo(ctx, key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := r.Commit(ctx, CommitInput{Repo: "acme/model", Branch: "main", Files: []File{file(t, r, "a", "a")}}); err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		key  string
+		want bool
+	}{
+		{"acme/empty", false},
+		{"acme/model", true},
+		{"datasets/acme/model", false},
+	}
+	for _, tc := range tests {
+		repo, err := r.GetRepo(ctx, tc.key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := r.HasRevisions(ctx, repo); err != nil || got != tc.want {
+			t.Errorf("%s: HasRevisions = %v, %v; want %v", tc.key, got, err, tc.want)
+		}
+	}
+}

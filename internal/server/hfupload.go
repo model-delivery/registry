@@ -92,7 +92,7 @@ func (s *Server) hfCreateRepo(w http.ResponseWriter, r *http.Request) {
 		Organization string `json:"organization"`
 		Type         string `json:"type"`
 	}
-	if err := s.readJSON(w, r, maxSmallJSONBytes, &req, false); err != nil {
+	if err := s.readJSON(w, r, maxSmallJSONBytes, &req); err != nil {
 		hfError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
 		return
 	}
@@ -144,7 +144,7 @@ func (s *Server) hfPreupload(w http.ResponseWriter, r *http.Request, repo, rev s
 			Size int64  `json:"size"`
 		} `json:"files"`
 	}
-	if err := s.readJSON(w, r, maxJSONBytes, &req, false); err != nil {
+	if err := s.readJSON(w, r, maxJSONBytes, &req); err != nil {
 		hfError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
 		return
 	}
@@ -201,7 +201,7 @@ func (s *Server) hfLFSBatch(w http.ResponseWriter, r *http.Request, repo string)
 			Size int64  `json:"size"`
 		} `json:"objects"`
 	}
-	if err := s.readJSON(w, r, maxJSONBytes, &req, false); err != nil {
+	if err := s.readJSON(w, r, maxJSONBytes, &req); err != nil {
 		hfError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
 		return
 	}
@@ -229,7 +229,7 @@ func (s *Server) hfLFSBatch(w http.ResponseWriter, r *http.Request, repo string)
 			out[i].Error = &lfsError{http.StatusUnprocessableEntity, "the object id must be a lowercase hex SHA-256 and the size must not be negative"}
 			continue
 		}
-		if over, err := s.blobTooLarge(o.Size); over {
+		if err := s.blobTooLarge(o.Size); err != nil {
 			out[i].Error = &lfsError{http.StatusRequestEntityTooLarge, err.Error()}
 			continue
 		}
@@ -312,7 +312,7 @@ func (s *Server) hfLFSUpload(w http.ResponseWriter, r *http.Request) {
 		s.hfFail(w, r, err)
 		return
 	}
-	if over, err := s.blobTooLarge(size); over {
+	if err := s.blobTooLarge(size); err != nil {
 		s.hfFail(w, r, err)
 		return
 	}
@@ -458,7 +458,7 @@ func (s *Server) applyCommitLine(ctx context.Context, in *registry.CommitInput, 
 		if err != nil {
 			return invalidf("file %s is not valid base64", f.Path)
 		}
-		if over, err := s.blobTooLarge(int64(len(content))); over {
+		if err := s.blobTooLarge(int64(len(content))); err != nil {
 			return err
 		}
 		info, err := s.reg.PutBlob(ctx, bytes.NewReader(content), blob.Expect{Size: int64(len(content))})
@@ -545,18 +545,18 @@ func (s *Server) hfCreateBranch(w http.ResponseWriter, r *http.Request, repoName
 	var req struct {
 		StartingPoint string `json:"startingPoint"`
 	}
-	_ = s.readJSON(w, r, maxSmallJSONBytes, &req, false) // the body is optional
+	_ = s.readJSON(w, r, maxSmallJSONBytes, &req) // the body is optional
 	repo, err := s.reg.GetRepo(r.Context(), repoName)
 	if err != nil {
 		s.hfFail(w, r, err)
 		return
 	}
-	commits, err := s.reg.Commits(r.Context(), repo)
+	has, err := s.reg.HasRevisions(r.Context(), repo)
 	if err != nil {
 		s.hfFail(w, r, err)
 		return
 	}
-	if len(commits) == 0 {
+	if !has {
 		w.WriteHeader(http.StatusOK)
 		return
 	}

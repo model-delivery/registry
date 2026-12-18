@@ -701,9 +701,7 @@ func (s *Server) readGauges(ctx context.Context) {
 		m.upstream.read(s.upstreams.Status())
 	}
 	if p := s.puller; p != nil {
-		p.mu.Lock()
-		running, waiting, distrusted := p.running, p.waiting, len(p.distrusted)
-		p.mu.Unlock()
+		running, waiting, distrusted := p.gauges()
 		m.pullInFlight.Set(float64(running - waiting))
 		m.pullWaiting.Set(float64(waiting))
 		m.distrusted.Set(float64(distrusted))

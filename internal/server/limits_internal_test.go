@@ -23,7 +23,7 @@ func TestBodyDeadlineIsLiftedOnceTheBodyIsRead(t *testing.T) {
 	s := &Server{cfg: Config{BodyTimeout: 100 * time.Millisecond}, log: slog.New(slog.DiscardHandler)}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var doc struct{}
-		_ = s.readJSON(w, r, 1<<20, &doc, false) // an empty body is an error here, and still fully read
+		_ = s.readJSON(w, r, 1<<20, &doc) // an empty body is an error here, and still fully read
 		select {
 		case <-r.Context().Done():
 			http.Error(w, "the request was cancelled while the handler worked", http.StatusInternalServerError)

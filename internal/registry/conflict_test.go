@@ -15,7 +15,7 @@ import (
 func failInserts(t *testing.T, r *Registry, table string) {
 	t.Helper()
 	_, err := r.db.ExecContext(context.Background(),
-		"CREATE TRIGGER fail_"+table+" BEFORE INSERT ON "+table+" BEGIN SELECT RAISE(ABORT, 'the disk is full'); END") //nolint:gosec // table names are literals in the tests below.
+		"CREATE TRIGGER fail_"+table+" BEFORE INSERT ON "+table+" BEGIN SELECT RAISE(ABORT, 'the disk is full'); END")
 	if err != nil {
 		t.Fatal(err)
 	}

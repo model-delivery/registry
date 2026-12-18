@@ -32,7 +32,7 @@ func pushTree(t *testing.T, in *regtest.Instance, repo string, files map[string]
 func sameBytes(t *testing.T, snapshot string, files map[string]string) {
 	t.Helper()
 	for p, want := range files {
-		got, err := os.ReadFile(filepath.Join(snapshot, filepath.FromSlash(p))) //nolint:gosec // a path the test chose.
+		got, err := os.ReadFile(filepath.Join(snapshot, filepath.FromSlash(p)))
 		if err != nil || string(got) != want {
 			t.Errorf("%s: %d bytes (%v), want the %d bytes pushed upstream", p, len(got), err, len(want))
 		}

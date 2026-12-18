@@ -144,7 +144,7 @@ func running() []string {
 //
 // Not parallel: it looks at every goroutine in the process, and so must
 // run while no other test of this package does.
-func TestServeStopsItsOwnWorkBeforeTheRegistryCloses(t *testing.T) { //nolint:paralleltest // see above.
+func TestServeStopsItsOwnWorkBeforeTheRegistryCloses(t *testing.T) {
 	hubURL, fetching := heldHub(t)
 	fs, err := blob.NewFS(t.TempDir())
 	if err != nil {

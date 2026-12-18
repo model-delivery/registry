@@ -42,7 +42,7 @@ func TestSortArchives(t *testing.T) {
 			t.Parallel()
 			for round := range 20 {
 				list := make([]blob.ArchiveInfo, len(tc.want))
-				for i, p := range rand.New(rand.NewPCG(uint64(round), 7)).Perm(len(tc.want)) { //nolint:gosec // a shuffle for a test
+				for i, p := range rand.New(rand.NewPCG(uint64(round), 7)).Perm(len(tc.want)) {
 					list[i] = blob.ArchiveInfo{Name: tc.want[p]}
 				}
 				blob.SortArchives(list)

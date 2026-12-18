@@ -185,7 +185,7 @@ func TestCountingDoesNotChangeTheWriter(t *testing.T) {
 			if _, ok := w.(io.ReaderFrom); !ok {
 				t.Error("the writer has lost ReadFrom")
 			}
-			f, err := os.Open(path) //nolint:gosec // a file this test wrote.
+			f, err := os.Open(path)
 			if err != nil {
 				t.Error(err)
 				return

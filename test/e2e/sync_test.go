@@ -102,7 +102,7 @@ func TestMirrorAllRefsFromHuggingFace(t *testing.T) {
 	if typ == registry.TypeDataset {
 		api = "https://huggingface.co/api/datasets/" + name + "/refs"
 	}
-	resp, err := http.Get(api) //nolint:gosec,noctx // a fixed host; the test's own request.
+	resp, err := http.Get(api)
 	if err != nil {
 		t.Fatal(err)
 	}

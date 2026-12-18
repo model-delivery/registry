@@ -127,7 +127,7 @@ func TestUnreadableTimestampIsAnError(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, table := range []string{"repos", "commits", "tokens"} {
-		if _, err := r.db.ExecContext(ctx, "UPDATE "+table+" SET created_at = 'not a time'"); err != nil { //nolint:gosec // table names are the literals above.
+		if _, err := r.db.ExecContext(ctx, "UPDATE "+table+" SET created_at = 'not a time'"); err != nil {
 			t.Fatal(err)
 		}
 	}

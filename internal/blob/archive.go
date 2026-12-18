@@ -187,7 +187,7 @@ func (s *FS) OpenArchive(_ context.Context, name string) (io.ReadCloser, error) 
 	if err := validArchiveName(name); err != nil {
 		return nil, err
 	}
-	f, err := os.Open(s.archivePath(name)) //nolint:gosec // name was validated above.
+	f, err := os.Open(s.archivePath(name)) // name was validated above
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("%w: %s", ErrArchiveNotFound, name)
 	}

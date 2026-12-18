@@ -5,7 +5,7 @@ package mirror
 
 import (
 	"context"
-	"crypto/sha1" //nolint:gosec // git blob ids are SHA-1 by definition.
+	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -40,7 +40,7 @@ type hub struct {
 }
 
 func gitBlobID(content string) string {
-	h := sha1.New() //nolint:gosec // see import note.
+	h := sha1.New()
 	fmt.Fprintf(h, "blob %d\x00%s", len(content), content)
 	return hex.EncodeToString(h.Sum(nil))
 }

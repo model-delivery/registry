@@ -13,6 +13,7 @@ linters:
     - gosec
     - misspell
     - nilerr
+    - nolintlint # a //nolint names a linter that is enabled and would complain
     - noctx # outgoing requests carry a context, so they can be cancelled
     - rowserrcheck
     - sloglint # a log line written where a context is at hand is written with it

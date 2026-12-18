@@ -71,7 +71,7 @@ func TestDatabaseFilesAreOwnerOnly(t *testing.T) {
 
 	// A database left world-readable by an earlier version is tightened
 	// the next time it is opened.
-	if err := os.Chmod(filepath.Join(dir, "registry.db"), 0o644); err != nil { //nolint:gosec // the loose mode is the test's starting point.
+	if err := os.Chmod(filepath.Join(dir, "registry.db"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	again, err := Open(context.Background(), dir, nil)
@@ -87,7 +87,7 @@ func TestDatabaseFilesAreOwnerOnly(t *testing.T) {
 
 	// A restore installs an owner-only database even from a snapshot file
 	// that is not.
-	if err := os.Chmod(snapshot, 0o644); err != nil { //nolint:gosec // as above.
+	if err := os.Chmod(snapshot, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	restored := t.TempDir()

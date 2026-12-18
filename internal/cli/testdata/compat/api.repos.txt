@@ -1,5 +1,6 @@
 # GET /api/v1/datasets
 # GET /api/v1/repos
+# GET /api/v1/repos?limit=1
 # Key paths and their JSON types; "?" marks a key that is not always sent.
 # Adding a key is fine. Removing or renaming one is a breaking change (CONTRIBUTING.md).
 repos array

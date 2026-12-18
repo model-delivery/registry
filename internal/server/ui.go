@@ -11,6 +11,7 @@ import (
 	"html/template"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -130,8 +131,17 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, page
 	}
 }
 
+// uiIndex is the home page: what the registry holds, and its repositories a
+// page at a time (registry.MaxRepoPage), models and datasets together. The
+// page after this one starts after its last repository (?after=key) and the
+// one before it ends before its first (?before=key).
 func (s *Server) uiIndex(w http.ResponseWriter, r *http.Request) {
-	repos, err := s.reg.ListRepos(r.Context())
+	q := r.URL.Query()
+	after, before := q.Get("after"), q.Get("before")
+	if len(after) > maxCursor || len(before) > maxCursor || (after != "" && before != "") {
+		after, before = "", ""
+	}
+	page, err := s.reg.ListRepoPage(r.Context(), registry.RepoQuery{After: after, Before: before})
 	if err != nil {
 		s.uiError(w, r, err)
 		return
@@ -141,8 +151,20 @@ func (s *Server) uiIndex(w http.ResponseWriter, r *http.Request) {
 		s.uiError(w, r, err)
 		return
 	}
+	var prev, next string
+	if n := len(page.Repos); n > 0 {
+		// Read forwards, More says whether a page follows; read backwards
+		// (?before), whether one comes before, and the cursor itself follows.
+		if (before == "" && page.More) || before != "" {
+			next = "/?" + url.Values{"after": {page.Repos[n-1].Key()}}.Encode()
+		}
+		if after != "" || (before != "" && page.More) {
+			prev = "/?" + url.Values{"before": {page.Repos[0].Key()}}.Encode()
+		}
+	}
 	s.render(w, r, http.StatusOK, "index.html", "Repositories", map[string]any{
-		"Repos": repos, "Stats": stats, "Saved": stats.LogicalBytes - stats.StoredBytes,
+		"Repos": page.Repos, "Stats": stats, "Saved": stats.LogicalBytes - stats.StoredBytes,
+		"Prev": prev, "Next": next, "Paged": after != "" || before != "",
 	})
 }
 

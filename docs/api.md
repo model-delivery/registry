@@ -92,6 +92,26 @@ curl $R/api/v1/repos
 `upstream` is present for mirrored repositories. `stored_bytes` counts each
 distinct file once.
 
+The listing comes a page at a time, by name, in the same document. A page
+holds at most 1,000 repositories, which is also how many it holds when
+none is asked for; `limit` asks for fewer (from 1; a larger value is read
+as 1,000, and anything that is not a whole number from 1 is refused with
+`400`). When there are more, the answer has a `Link` header naming the
+next page, as the Hugging Face Hub pages its listings:
+
+```
+Link: </api/v1/repos?cursor=acme%2Ftiny>; rel="next"
+```
+
+Ask for that address (relative to the registry) to read on; the last page
+has no `Link`. `cursor` is the place in the listing to start after. Treat
+it as opaque: take it from the link, do not build it. `modelctl list` and
+the Go client follow the links.
+
+Up to v0.7.1 the listing was one document of every repository. A client
+that does not follow the link, such as `modelctl list` of v0.7.1 or older,
+sees only the first 1,000 repositories of a larger registry.
+
 ### Inspect a repository
 
 `GET /api/v1/repos/{namespace}/{name}` (read)
@@ -173,7 +193,7 @@ takes the same requests and answers the same documents for a dataset:
 
 | | |
 |---|---|
-| `GET /api/v1/datasets` (read) | List datasets, as [List repositories](#list-repositories) lists models. Each has `"type": "dataset"`. |
+| `GET /api/v1/datasets` (read) | List datasets, as [List repositories](#list-repositories) lists models, a page at a time in the same way. Each has `"type": "dataset"`. |
 | `GET /api/v1/datasets/{namespace}/{name}` (read) | Inspect a dataset. |
 | `GET /api/v1/datasets/{namespace}/{name}/revisions/{revision}` (read) | Inspect a revision of a dataset; `repo_type` is `dataset`. |
 | `POST /api/v1/datasets/{namespace}/{name}/commits` (write) | Record a revision of a dataset, from files uploaded as under [Pushing](#pushing). Creates the dataset if it does not exist. |

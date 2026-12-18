@@ -9,6 +9,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -522,31 +523,104 @@ func cmdList(e *env, args []string) error {
 	if err != nil {
 		return err
 	}
-	list, err := c.client().ListRepositories(e.ctx, typ)
+	// The listing arrives a page at a time, and is printed as it arrives.
+	// One page, which is the listing of up to a thousand repositories, is
+	// printed exactly as before. Several are one document of the same shape
+	// for --json (jsonList), and one table whose columns are aligned within
+	// each page.
+	var list *jsonList
+	var tw *tabwriter.Writer
+	pages := 0
+	err = c.client().ListRepositoryPages(e.ctx, typ, func(p client.RepoPage) error {
+		pages++
+		switch {
+		case c.jsonOut && pages == 1 && !p.More:
+			return c.printJSON(p.Raw)
+		case c.jsonOut:
+			if list == nil {
+				list = newJSONList(e.stdout, "repos")
+			}
+			return list.add(p.RawRepos)
+		case pages == 1 && len(p.Repos) == 0:
+			if typ == client.Dataset {
+				fmt.Fprintln(e.stdout, "No datasets yet. Try: modelctl mirror --repo-type dataset <namespace/name>")
+				return nil
+			}
+			fmt.Fprintln(e.stdout, "No repositories yet. Try: modelctl mirror <namespace/name>")
+			return nil
+		}
+		if tw == nil {
+			tw = c.table()
+			fmt.Fprintln(tw, "REPOSITORY\tSOURCE\tREVISIONS\tSIZE\tUPDATED")
+		}
+		for _, r := range p.Repos {
+			source := "push"
+			if r.Upstream != "" {
+				source = "mirror"
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\n", r.Name, source, r.Revisions, kit.HumanBytes(r.StoredBytes), localTime(r.UpdatedAt))
+		}
+		return tw.Flush()
+	})
 	if err != nil {
 		return err
 	}
-	if c.jsonOut {
-		return c.printJSON(list.Raw)
+	if list != nil {
+		return list.end()
 	}
-	if len(list.Repos) == 0 {
-		if typ == client.Dataset {
-			fmt.Fprintln(e.stdout, "No datasets yet. Try: modelctl mirror --repo-type dataset <namespace/name>")
-			return nil
+	return nil
+}
+
+// jsonList writes one JSON document of a single key, an array, whose
+// elements arrive in parts: the document printJSON would write for
+// {key: [elements...]}, written as the elements come, without holding them.
+// Each element is written as the registry sent it.
+type jsonList struct {
+	w   io.Writer
+	err error
+	n   int
+}
+
+func newJSONList(w io.Writer, key string) *jsonList {
+	l := &jsonList{w: w}
+	k, _ := json.Marshal(key)
+	_, l.err = fmt.Fprintf(w, "{\n  %s: [", k)
+	return l
+}
+
+// add writes elements, indented as printJSON indents them.
+func (l *jsonList) add(elements []json.RawMessage) error {
+	for _, el := range elements {
+		if l.err != nil {
+			return l.err
 		}
-		fmt.Fprintln(e.stdout, "No repositories yet. Try: modelctl mirror <namespace/name>")
-		return nil
-	}
-	tw := c.table()
-	fmt.Fprintln(tw, "REPOSITORY\tSOURCE\tREVISIONS\tSIZE\tUPDATED")
-	for _, r := range list.Repos {
-		source := "push"
-		if r.Upstream != "" {
-			source = "mirror"
+		var b bytes.Buffer
+		enc := json.NewEncoder(&b)
+		enc.SetIndent("    ", "  ")
+		if err := enc.Encode(el); err != nil {
+			return err
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\n", r.Name, source, r.Revisions, kit.HumanBytes(r.StoredBytes), localTime(r.UpdatedAt))
+		sep := ",\n    "
+		if l.n == 0 {
+			sep = "\n    "
+		}
+		l.n++
+		_, l.err = fmt.Fprintf(l.w, "%s%s", sep, bytes.TrimSuffix(b.Bytes(), []byte("\n")))
 	}
-	return tw.Flush()
+	return l.err
+}
+
+// end closes the array and the document.
+func (l *jsonList) end() error {
+	if l.err != nil {
+		return l.err
+	}
+	closing := "\n  ]\n}\n"
+	if l.n == 0 {
+		closing = "]\n}\n"
+	}
+	_, err := io.WriteString(l.w, closing)
+	return err
 }
 
 func cmdInspect(e *env, args []string) error {

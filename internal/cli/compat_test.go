@@ -593,6 +593,8 @@ func (c *compatRun) collect() {
 	// Reading.
 	c.api("api.repos", http.StatusOK, http.MethodGet, "/api/v1/repos", "", "")
 	c.api("api.repos", http.StatusOK, http.MethodGet, "/api/v1/datasets", "", "")
+	// A page of the listing is the same document.
+	c.api("api.repos", http.StatusOK, http.MethodGet, "/api/v1/repos?limit=1", "", "")
 	for _, p := range []string{"/api/v1/repos/acme/tiny", "/api/v1/repos/acme/pushed", "/api/v1/repos/acme/lazy", "/api/v1/datasets/acme/table"} {
 		c.api("api.repo", http.StatusOK, http.MethodGet, p, "", "")
 	}

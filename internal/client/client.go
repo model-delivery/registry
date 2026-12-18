@@ -26,6 +26,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
@@ -225,8 +226,25 @@ type RepoSummary struct {
 
 // RepoList is the registry's repositories, by name.
 type RepoList struct {
-	Repos []RepoSummary   `json:"repos"`
-	Raw   json.RawMessage `json:"-"`
+	Repos []RepoSummary `json:"repos"`
+	// Raw is the registry's document as it arrived when it came as one page,
+	// which it does for a catalogue of up to a thousand repositories. For a
+	// listing of several pages it is one document of the same shape, every
+	// repository in it as the registry sent it (see RepoPage).
+	Raw json.RawMessage `json:"-"`
+}
+
+// RepoPage is one page of a listing of repositories, as the registry sends
+// it: a document of the shape of RepoList, of at most a thousand
+// repositories, and a link to the next page when there is one.
+type RepoPage struct {
+	Repos []RepoSummary `json:"repos"`
+	// RawRepos is each repository of the page as the registry sent it.
+	RawRepos []json.RawMessage `json:"-"`
+	// Raw is the page's document as the registry sent it.
+	Raw json.RawMessage `json:"-"`
+	// More reports whether another page follows this one.
+	More bool `json:"-"`
 }
 
 // ListRepos lists every model.
@@ -234,16 +252,114 @@ func (c *Client) ListRepos(ctx context.Context) (RepoList, error) {
 	return c.ListRepositories(ctx, Model)
 }
 
-// ListRepositories lists every repository of type typ.
+// ListRepositories lists every repository of type typ, reading every page
+// of the listing (ListRepositoryPages) and holding them all.
 func (c *Client) ListRepositories(ctx context.Context, typ RepoType) (RepoList, error) {
+	out := RepoList{Repos: []RepoSummary{}}
+	var raws []json.RawMessage
+	pages := 0
+	err := c.ListRepositoryPages(ctx, typ, func(p RepoPage) error {
+		pages++
+		out.Repos = append(out.Repos, p.Repos...)
+		raws = append(raws, p.RawRepos...)
+		if pages == 1 {
+			out.Raw = p.Raw
+		}
+		return nil
+	})
+	if err != nil {
+		return RepoList{}, err
+	}
+	if pages > 1 {
+		if out.Raw, err = json.Marshal(map[string][]json.RawMessage{"repos": raws}); err != nil {
+			return RepoList{}, err
+		}
+	}
+	return out, nil
+}
+
+// ListRepositoryPages lists the repositories of type typ a page at a time,
+// calling page with each one in order, so that a caller need not hold the
+// whole catalogue. It follows the registry's link to the next page (a
+// Link header with rel="next", as the Hugging Face Hub pages its listings)
+// and stops after the last page, or at the first error page returns. A
+// registry that does not page its listing (v0.7.1 and older) sends one page
+// with every repository.
+//
+// The link is read for the place it names in the listing (its cursor and
+// limit) and asked of this client's endpoint and path, never of another
+// address.
+func (c *Client) ListRepositoryPages(ctx context.Context, typ RepoType, page func(RepoPage) error) error {
 	path := "/api/v1/repos"
 	if typ == Dataset {
 		path = "/api/v1/datasets"
 	}
-	var out RepoList
-	raw, err := c.document(ctx, http.MethodGet, path, nil, &out)
-	out.Raw = raw
-	return out, err
+	query := ""
+	for {
+		p, next, err := c.repoPage(ctx, path+query)
+		if err != nil {
+			return err
+		}
+		if next != "" {
+			if next == query {
+				return fmt.Errorf("unexpected answer from the registry at %s: the next page of the listing is the page it was asked for", c.Endpoint)
+			}
+			p.More = true
+		}
+		if err := page(p); err != nil {
+			return err
+		}
+		if next == "" {
+			return nil
+		}
+		query = next
+	}
+}
+
+// nextLinkRe finds the target of a Link header's next-page link.
+var nextLinkRe = regexp.MustCompile(`<([^>]*)>\s*;\s*rel="?next"?`)
+
+// repoPage reads one page of a repository listing at path, and returns the
+// query of the next page ("?cursor=..."), or "" when there is none.
+func (c *Client) repoPage(ctx context.Context, path string) (RepoPage, string, error) {
+	resp, err := c.do(ctx, get(path))
+	if err != nil {
+		return RepoPage{}, "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var raw json.RawMessage
+	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
+		return RepoPage{}, "", fmt.Errorf("unreadable answer from the registry at %s: %w", c.Endpoint, err)
+	}
+	var typed struct {
+		Repos []RepoSummary `json:"repos"`
+	}
+	var raws struct {
+		Repos []json.RawMessage `json:"repos"`
+	}
+	if err := json.Unmarshal(raw, &typed); err != nil {
+		return RepoPage{}, "", fmt.Errorf("unexpected answer from the registry at %s: %w", c.Endpoint, err)
+	}
+	if err := json.Unmarshal(raw, &raws); err != nil {
+		return RepoPage{}, "", fmt.Errorf("unexpected answer from the registry at %s: %w", c.Endpoint, err)
+	}
+	p := RepoPage{Repos: typed.Repos, RawRepos: raws.Repos, Raw: raw}
+	if p.Repos == nil {
+		p.Repos = []RepoSummary{}
+	}
+	m := nextLinkRe.FindStringSubmatch(resp.Header.Get("Link"))
+	if m == nil {
+		return p, "", nil
+	}
+	link, err := url.Parse(m[1])
+	if err != nil || link.Query().Get("cursor") == "" {
+		return RepoPage{}, "", fmt.Errorf("unexpected answer from the registry at %s: a next-page link it cannot follow: %q", c.Endpoint, m[1])
+	}
+	next := url.Values{"cursor": {link.Query().Get("cursor")}}
+	if limit := link.Query().Get("limit"); limit != "" {
+		next.Set("limit", limit)
+	}
+	return p, "?" + next.Encode(), nil
 }
 
 // Ref is a branch or tag and the revision it names.

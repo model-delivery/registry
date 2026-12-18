@@ -210,7 +210,11 @@ keys that are always empty on its last line (`path`, `status`, `size`,
 with `--all-refs`, also `sha`, `ref`, a `files` of `0`, and a ref's empty
 `sha`, `previous` or `detail`); they are no longer printed, and every
 other key still is. `pull`, `token revoke`, `follow stop`,
-`backup download` and `verify` print a document of their own. `mirror`,
+`backup download` and `verify` print a document of their own. The
+registry sends a listing of more than 1,000 repositories in pages; `list
+--json` then prints them as one document of the same shape, every
+repository as it was sent (an older `modelctl list` shows only the first
+page). `mirror`,
 `push`, `pull`, `list`, `inspect`, `delete`, `follow stop` and `sync` work
 on models unless given `--repo-type dataset`, the same flag `hf download`
 and `hf upload` take.

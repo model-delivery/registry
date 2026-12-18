@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -479,25 +480,66 @@ type RepoSummary struct {
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
+// MaxRepoPage is the most repositories one page of a listing holds
+// (ListRepoPage), and the size of a page that asks for none.
+const MaxRepoPage = 1000
+
+// RepoQuery asks for one page of the repositories, in the order ListRepos
+// gives them: by name, a model before the dataset of the same name.
+type RepoQuery struct {
+	// Type, when set, lists only repositories of that type.
+	Type RepoType
+	// After is the key (RepoKey) of the last repository of the page before:
+	// the page starts after it. Before is the key of the first repository of
+	// the page after: the page ends before it. At most one is set; with
+	// neither the page starts at the beginning. A key names a place in the
+	// order, so a repository deleted since is still a place to start from.
+	After, Before string
+	// Limit is the most repositories the page holds; 0, or more than
+	// MaxRepoPage, means MaxRepoPage.
+	Limit int
+}
+
+// RepoPage is one page of repositories.
+type RepoPage struct {
+	Repos []RepoSummary
+	// More reports whether there are repositories beyond the page in the
+	// direction it was read: after it, or before it for a RepoQuery.Before.
+	More bool
+}
+
 // ListRepos returns every repository, models and datasets, by name, a model
-// before the dataset of the same name.
-//
-// The totals are computed for all repositories in one pass over the
-// revisions and one over the files, not once per repository: this listing
-// is what the home page and an anonymous API call run.
+// before the dataset of the same name. It reads the whole catalogue a page
+// at a time; what answers a request reads one page (ListRepoPage).
 func (r *Registry) ListRepos(ctx context.Context) ([]RepoSummary, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT r.id, r.name, r.type, r.upstream, r.created_at,
-		COALESCE(rev.n, 0), COALESCE(held.bytes, 0), COALESCE(rev.latest, r.created_at)
-		FROM repos r
-		LEFT JOIN (SELECT repo_id, COUNT(*) AS n, MAX(created_at) AS latest FROM commits GROUP BY repo_id) rev
-			ON rev.repo_id = r.id
-		LEFT JOIN (SELECT d.repo_id, SUM(b.size) AS bytes
-			FROM (SELECT DISTINCT c.repo_id, f.sha256 FROM files f JOIN commits c ON c.id = f.commit_id) d
-			JOIN blobs b ON b.sha256 = d.sha256 GROUP BY d.repo_id) held
-			ON held.repo_id = r.id
-		ORDER BY r.name, r.type = 'dataset'`)
+	out := []RepoSummary{}
+	q := RepoQuery{}
+	for {
+		page, err := r.ListRepoPage(ctx, q)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, page.Repos...)
+		if !page.More || len(page.Repos) == 0 {
+			return out, nil
+		}
+		q.After = page.Repos[len(page.Repos)-1].Key()
+	}
+}
+
+// ListRepoPage returns one page of the repositories, with their totals.
+//
+// A page costs in proportion to the page, not to the catalogue: this is what
+// the home page and an anonymous API call run. The repositories are picked
+// by the (type, name) index, from the cursor on, and the totals are then
+// counted for those repositories alone, each through the indexes on its
+// revisions, their files and the blobs (TestRepoPageUsesTheIndexes holds the
+// query plan to that).
+func (r *Registry) ListRepoPage(ctx context.Context, q RepoQuery) (RepoPage, error) {
+	query, args, limit := repoPageQuery(q)
+	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, err
+		return RepoPage{}, err
 	}
 	defer func() { _ = rows.Close() }()
 	out := []RepoSummary{}
@@ -505,18 +547,94 @@ func (r *Registry) ListRepos(ctx context.Context) ([]RepoSummary, error) {
 		var s RepoSummary
 		var created, updated string
 		if err := rows.Scan(&s.ID, &s.Name, &s.Type, &s.Upstream, &created, &s.Revisions, &s.StoredBytes, &updated); err != nil {
-			return nil, err
+			return RepoPage{}, err
 		}
 		s.Upstream = kit.RedactPasswords(s.Upstream) // see Commit.mask
 		if s.CreatedAt, err = parseTime(created); err != nil {
-			return nil, err
+			return RepoPage{}, err
 		}
 		if s.UpdatedAt, err = parseTime(updated); err != nil {
-			return nil, err
+			return RepoPage{}, err
 		}
 		out = append(out, s)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return RepoPage{}, err
+	}
+	page := RepoPage{Repos: out}
+	// One more than the page was asked for, to learn whether there are more.
+	if len(out) > limit {
+		page.Repos, page.More = out[:limit], true
+	}
+	if q.Before != "" {
+		slices.Reverse(page.Repos) // read backwards, from the cursor
+	}
+	return page, nil
+}
+
+// typeRank is where a repository of type t comes among those of one name.
+func typeRank(t RepoType) int {
+	if t == TypeDataset {
+		return 1
+	}
+	return 0
+}
+
+// repoPageQuery is the statement ListRepoPage runs for q, its arguments, and
+// the size of the page. It reads one row more than the page holds.
+func repoPageQuery(q RepoQuery) (query string, args []any, limit int) {
+	limit = q.Limit
+	if limit <= 0 || limit > MaxRepoPage {
+		limit = MaxRepoPage
+	}
+	types := []RepoType{TypeModel, TypeDataset}
+	if q.Type != "" {
+		types = []RepoType{q.Type}
+	}
+	backward := q.Before != ""
+	cursor := q.After
+	if backward {
+		cursor = q.Before
+	}
+	cursorType, cursorName := SplitRepoKey(cursor)
+	dir := "ASC"
+	if backward {
+		dir = "DESC"
+	}
+	// One index range per type, each at most a page long; the order across
+	// types is (name, model first), the cursor's place in it.
+	parts := make([]string, 0, len(types))
+	for _, t := range types {
+		cond := "type = ?"
+		args = append(args, string(t))
+		if cursor != "" {
+			var op string
+			switch {
+			case !backward && typeRank(t) > typeRank(cursorType):
+				op = ">="
+			case !backward:
+				op = ">"
+			case typeRank(t) < typeRank(cursorType):
+				op = "<="
+			default:
+				op = "<"
+			}
+			cond += " AND name " + op + " ?"
+			args = append(args, cursorName)
+		}
+		parts = append(parts, "SELECT * FROM (SELECT id, name, type, upstream, created_at FROM repos WHERE "+cond+" ORDER BY name "+dir+" LIMIT ?)")
+		args = append(args, limit+1)
+	}
+	order := "name " + dir + ", type = 'dataset' " + dir
+	query = `SELECT r.id, r.name, r.type, r.upstream, r.created_at,
+		(SELECT COUNT(*) FROM commits c WHERE c.repo_id = r.id),
+		(SELECT COALESCE(SUM(b.size), 0) FROM blobs b WHERE b.sha256 IN
+			(SELECT f.sha256 FROM commits c JOIN files f ON f.commit_id = c.id WHERE c.repo_id = r.id)),
+		COALESCE((SELECT MAX(c.created_at) FROM commits c WHERE c.repo_id = r.id), r.created_at)
+		FROM (SELECT * FROM (` + strings.Join(parts, " UNION ALL ") + `) ORDER BY ` + order + ` LIMIT ?) r
+		ORDER BY ` + order
+	args = append(args, limit+1)
+	return query, args, limit
 }
 
 // DeleteRepo removes a repository, all its revisions, and every blob that

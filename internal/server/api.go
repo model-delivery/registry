@@ -7,8 +7,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 
@@ -50,21 +52,45 @@ func (s *Server) decodeBody(w http.ResponseWriter, r *http.Request, v any) bool 
 	return true
 }
 
-// apiListRepos lists the repositories of type typ.
+// maxCursor bounds the cursor a listing accepts. A repository's key is far
+// shorter; this only keeps a request from sending a long one.
+const maxCursor = 512
+
+// apiListRepos lists the repositories of type typ, a page at a time: at
+// most limit of them (registry.MaxRepoPage, which is also the default),
+// after cursor, the key of the last repository of the page before. When
+// there are more, a Link header names the next page, as the Hugging Face
+// Hub pages its listings; the document is what it has always been.
 func (s *Server) apiListRepos(typ registry.RepoType) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		all, err := s.reg.ListRepos(r.Context())
+		q := r.URL.Query()
+		limit := registry.MaxRepoPage
+		if v := q.Get("limit"); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 1 {
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("limit must be a whole number from 1 to %d", registry.MaxRepoPage))
+				return
+			}
+			limit = min(n, registry.MaxRepoPage)
+		}
+		cursor := q.Get("cursor")
+		if len(cursor) > maxCursor {
+			writeError(w, http.StatusBadRequest, "cursor is not one this registry gave: start the listing again without it")
+			return
+		}
+		page, err := s.reg.ListRepoPage(r.Context(), registry.RepoQuery{Type: typ, After: cursor, Limit: limit})
 		if err != nil {
 			s.fail(w, r, err)
 			return
 		}
-		repos := []registry.RepoSummary{}
-		for _, repo := range all {
-			if repo.Type == typ {
-				repos = append(repos, repo)
+		if page.More {
+			next := url.Values{"cursor": {page.Repos[len(page.Repos)-1].Key()}}
+			if q.Has("limit") {
+				next.Set("limit", strconv.Itoa(limit))
 			}
+			w.Header().Set("Link", "<"+apiRepoRoot(typ)+"?"+next.Encode()+`>; rel="next"`)
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"repos": repos})
+		writeJSON(w, http.StatusOK, map[string]any{"repos": page.Repos})
 	}
 }
 

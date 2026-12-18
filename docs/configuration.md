@@ -131,6 +131,18 @@ To serve models where there is no route to Hugging Face, mirror them on a
 connected machine and carry the data directory across, or `modelctl pull`
 there and `modelctl push` inside.
 
+### Outbound proxy
+
+The registry reaches its upstreams through the proxy named by the standard
+`HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` variables, when they are set.
+With a proxy, the registry cannot check where a redirect's host name
+leads, since the proxy resolves it: it still refuses a redirect to a local
+or reserved IP address written as such, and to a host name that is not
+plain ASCII, but a name that resolves to an internal address is fetched.
+Make the proxy refuse internal destinations, or allow only your upstreams
+and their download hosts. See
+[mirroring from somewhere other than Hugging Face](operations.md#mirroring-from-somewhere-other-than-hugging-face).
+
 ## Backups
 
 Set `--backup-interval 1h` and the registry stores a verified snapshot of

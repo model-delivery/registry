@@ -653,6 +653,30 @@ how hubs hand out file content, are followed, without the upstream token.
 A redirect to a host name that is not plain ASCII is refused too: hubs
 name their hosts in ASCII, and other forms can stand for a local address.
 
+**With an outbound proxy** (`HTTPS_PROXY` or `HTTP_PROXY` set in the
+registry's environment; the upstreams themselves are reached through it
+too) the check is weaker, because the registry no
+longer knows where a host name leads: the proxy resolves it. What the
+registry still does on a redirect to another host:
+
+- refuses a host written as an IP address in the ranges above, before
+  anything is sent;
+- refuses a host name that is not plain ASCII;
+- sends no upstream token to it.
+
+What it does not do is resolve the host name and refuse it for leading to
+a local address. A redirect to `internal.example.com` that resolves to
+`10.0.0.5` is fetched by the proxy, and its answer reaches the registry
+like any other. (A host the proxy is skipped for, through `NO_PROXY`, and
+`localhost` and loopback addresses, which Go never sends through a
+proxy, are connected to directly and checked as without one.) So when you
+set a proxy, the proxy must enforce what the registry cannot: refuse
+connections to loopback, private, link-local (`169.254.0.0/16`, where
+cloud metadata services live), shared (`100.64.0.0/10`) and reserved
+addresses, judged after it has resolved the name. Better still, let it
+reach only your upstreams and the hosts they send file downloads to (for
+Hugging Face, its own domain and its content delivery hosts).
+
 One setup runs into this: mirroring from another registry that has
 `REGISTRY_S3_REDIRECT=true` and a bucket on a private address. Its
 downloads are redirects to that bucket, and the mirror fails with "the

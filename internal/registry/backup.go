@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -129,13 +130,16 @@ func (r *Registry) snapshot(ctx context.Context, path string) (SnapshotInfo, err
 
 // VerifySnapshot opens a snapshot file, runs SQLite's integrity check on
 // it, and reports what it holds. It refuses a file written by a newer
-// version of the registry than this one.
+// version of the registry than this one, and one whose schema is not
+// exactly what the registry writes at its version (checkSchema).
 func VerifySnapshot(ctx context.Context, path string) (SnapshotInfo, error) {
 	fi, err := os.Stat(path)
 	if err != nil {
 		return SnapshotInfo{}, err
 	}
-	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path)+"?mode=ro&_pragma=busy_timeout(10000)")
+	// trusted_schema off: nothing the file's schema declares may call a
+	// function while it is checked, before its schema has been compared.
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path)+"?mode=ro&_pragma=busy_timeout(10000)&_pragma=trusted_schema(0)")
 	if err != nil {
 		return SnapshotInfo{}, err
 	}
@@ -155,11 +159,114 @@ func VerifySnapshot(ctx context.Context, path string) (SnapshotInfo, error) {
 	if info.SchemaVersion < 1 || info.SchemaVersion > schemaVersion {
 		return SnapshotInfo{}, fmt.Errorf("it has schema version %d; this version of the registry reads versions 1 to %d", info.SchemaVersion, schemaVersion)
 	}
+	if err := checkSchema(ctx, db, info.SchemaVersion); err != nil {
+		return SnapshotInfo{}, err
+	}
 	if err := db.QueryRowContext(ctx, "SELECT (SELECT COUNT(*) FROM repos), (SELECT COUNT(*) FROM commits)").
 		Scan(&info.Repos, &info.Revisions); err != nil {
 		return SnapshotInfo{}, fmt.Errorf("not a registry database: %w", err)
 	}
 	return info, nil
+}
+
+// errUnknownSchema reports a database whose schema is not the one the
+// registry writes at its version.
+var errUnknownSchema = errors.New("its schema is not the one the registry writes")
+
+// schemaObject is one entry of a database's schema: a table, an index, a
+// trigger or a view, with the statement that created it.
+type schemaObject struct {
+	kind, name, table, sql string
+}
+
+func (o schemaObject) String() string { return o.kind + " " + strconv.Quote(o.name) }
+
+// checkSchema compares the schema of db, a database at version, with the
+// one the registry's own migration steps write at that version, and refuses
+// any difference: an object added (a trigger or a view would run in the
+// registry's own statements; an extra table or index has no business
+// there), one missing, or one whose statement differs (a table with a
+// constraint taken away).
+//
+// The comparison is exact but for runs of white space, so it holds across
+// databases created at that version and those migrated to it, which run
+// the same steps. SQLite's statistics tables (sqlite_stat1 and its kin,
+// written by ANALYZE) are left out: they only guide its query planner.
+func checkSchema(ctx context.Context, db *sql.DB, version int) error {
+	want, err := expectedSchema(ctx, version)
+	if err != nil {
+		return fmt.Errorf("build the schema of version %d: %w", version, err)
+	}
+	got, err := readSchema(ctx, db)
+	if err != nil {
+		return fmt.Errorf("not a registry database: %w", err)
+	}
+	var added, missing, changed []string
+	for key, o := range got {
+		switch w, ok := want[key]; {
+		case !ok:
+			added = append(added, o.String())
+		case w != o:
+			changed = append(changed, o.String())
+		}
+	}
+	for key, w := range want {
+		if _, ok := got[key]; !ok {
+			missing = append(missing, w.String())
+		}
+	}
+	var parts []string
+	for _, p := range []struct {
+		what string
+		list []string
+	}{{"not the registry's", added}, {"changed", changed}, {"missing", missing}} {
+		if len(p.list) > 0 {
+			slices.Sort(p.list)
+			parts = append(parts, p.what+": "+strings.Join(p.list, ", "))
+		}
+	}
+	if len(parts) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%w at version %d (%s)", errUnknownSchema, version, strings.Join(parts, "; "))
+}
+
+// expectedSchema is the schema the migration steps write at version, read
+// from an empty database in memory that they have just been run on.
+func expectedSchema(ctx context.Context, version int) (map[string]schemaObject, error) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = db.Close() }()
+	db.SetMaxOpenConns(1) // every connection to ":memory:" is a database of its own
+	steps := migrationSteps()
+	for _, step := range steps[:version] {
+		if _, err := db.ExecContext(ctx, step); err != nil {
+			return nil, err
+		}
+	}
+	return readSchema(ctx, db)
+}
+
+// readSchema lists the schema objects of db by kind and name, without
+// SQLite's statistics tables.
+func readSchema(ctx context.Context, db *sql.DB) (map[string]schemaObject, error) {
+	rows, err := db.QueryContext(ctx, "SELECT type, name, tbl_name, COALESCE(sql, '') FROM sqlite_master WHERE name NOT LIKE 'sqlite\\_stat%' ESCAPE '\\'")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	objects := map[string]schemaObject{}
+	for rows.Next() {
+		var o schemaObject
+		if err := rows.Scan(&o.kind, &o.name, &o.table, &o.sql); err != nil {
+			return nil, err
+		}
+		o.sql = strings.Join(strings.Fields(o.sql), " ")
+		objects[o.kind+" "+o.name] = o
+	}
+	return objects, rows.Err()
 }
 
 // scratch makes a new empty directory in the data directory's staging
@@ -337,6 +444,9 @@ func Restore(ctx context.Context, dataDir, snapshot string, replace bool) (Snaps
 
 func restore(ctx context.Context, dir datadir.Dir, snapshot string, replace bool, now func() time.Time) (SnapshotInfo, string, error) {
 	info, err := VerifySnapshot(ctx, snapshot)
+	if errors.Is(err, errUnknownSchema) {
+		return SnapshotInfo{}, "", fmt.Errorf("%s cannot be restored: %w; it was not written by the registry, or was altered since: restore another backup (see modelctl backup list), and find out who could write to where backups are kept", snapshot, err)
+	}
 	if err != nil {
 		return SnapshotInfo{}, "", fmt.Errorf("%s cannot be restored: %w", snapshot, err)
 	}

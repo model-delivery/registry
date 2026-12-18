@@ -1105,6 +1105,21 @@ removed`), and `modelctl backup now` prints the warning.
 A stored backup contains token hashes (not the tokens) and the full
 catalogue. Anyone who can read the bucket can read it.
 
+Protect write access to `backups/` as you protect the admin token. A
+restore installs the tokens a backup holds, admin tokens included, so
+whoever can put a file there can put their own token into the next
+restore, and `REGISTRY_RESTORE_IF_EMPTY` restores without anyone looking.
+Restore checks what it can: the file must be intact, of a schema version
+this registry knows, and hold exactly the tables and indexes the registry
+writes at that version, with no trigger or view added. It cannot tell a
+token the registry recorded from one written into a copy by hand.
+
+"Newest" means the last name in the order above, not the time a file was
+stored. That order is not a defence either way: whoever can write a name
+far in the future can as well overwrite the newest backup under its own
+name. If you find a backup you did not expect, restore by `--name`, and
+remove it.
+
 ### On demand
 
 ```bash
@@ -1130,7 +1145,9 @@ modelctl restore snap.db                # a downloaded snapshot
 (`--storage` and the `--s3-*` flags, or `REGISTRY_STORAGE` and the
 `REGISTRY_S3_*` variables), so it finds the stored backups. It
 verifies the snapshot first, and refuses a file that is damaged, is not a
-registry database, or was written by a newer version. It will not
+registry database, was written by a newer version, or has a schema other
+than the one the registry writes at its version (a table, index, trigger
+or view added, removed or changed). It will not
 overwrite an existing database unless you pass `--replace`, and then the
 old one is kept beside it as `registry.db.before-restore-<time>`, together
 with its write-ahead log (`...-wal`, `...-shm`) if the registry did not

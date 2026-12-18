@@ -289,20 +289,7 @@ func (r *Registry) migrate(ctx context.Context, hook stepHook) error {
 	if v > schemaVersion {
 		return fmt.Errorf("data directory was written by a newer version (schema %d)", v)
 	}
-	// What each version added, in order. Index i takes a database from
-	// version i to version i+1.
-	steps := [schemaVersion]string{
-		schema,
-		// Version 2 adds the table for files a revision lists but has not
-		// fetched yet.
-		pendingSchema,
-		// Version 3 makes a repository's type part of its identity.
-		typesSchema,
-		// Version 4 adds the follow list (follow.go).
-		followsSchema,
-		// Version 5 records where each revision came from.
-		upstreamSchema,
-	}
+	steps := migrationSteps()
 	// One connection for the whole migration: foreign keys are switched off
 	// on it, which SQLite allows only outside a transaction, so that
 	// rebuilding a table does not cascade to the rows that point at it.
@@ -333,6 +320,28 @@ func (r *Registry) migrate(ctx context.Context, hook stepHook) error {
 	}
 	restored = true
 	return nil
+}
+
+// migrationSteps is what each version added, in order: index i takes a
+// database from version i to version i+1.
+//
+// A step that has been released never changes, not even in its layout:
+// restore compares a snapshot's schema with what these steps write
+// (checkSchema), so an edited step would refuse the backups taken before.
+// A change is a new step.
+func migrationSteps() [schemaVersion]string {
+	return [schemaVersion]string{
+		schema,
+		// Version 2 adds the table for files a revision lists but has not
+		// fetched yet.
+		pendingSchema,
+		// Version 3 makes a repository's type part of its identity.
+		typesSchema,
+		// Version 4 adds the follow list (follow.go).
+		followsSchema,
+		// Version 5 records where each revision came from.
+		upstreamSchema,
+	}
 }
 
 // migrateSteps runs the steps that take a database from version from to

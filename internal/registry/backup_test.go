@@ -800,6 +800,141 @@ func TestRestoreBackup(t *testing.T) {
 	}
 }
 
+// A snapshot is restored only if its schema is the one the registry writes
+// at its version: anything added, removed or changed is refused, so that a
+// file the registry did not write cannot bring code of its own (a trigger,
+// a view) or a looser table into the data directory.
+func TestRestoreRefusesASchemaTheRegistryDidNotWrite(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	src := open(t)
+	if _, err := src.Commit(ctx, CommitInput{Repo: "acme/model", Branch: "main", Files: []File{file(t, src, "a", "a")}}); err != nil {
+		t.Fatal(err)
+	}
+	good := filepath.Join(t.TempDir(), "good.db")
+	if _, err := src.snapshot(ctx, good); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(good)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name   string
+		alter  string
+		naming string // in the error
+	}{
+		{"a trigger", "CREATE TRIGGER keep_tokens AFTER DELETE ON tokens BEGIN INSERT INTO tokens SELECT old.*; END", `trigger "keep_tokens"`},
+		{"a view", "CREATE VIEW everything AS SELECT * FROM tokens", `view "everything"`},
+		{"a table", "CREATE TABLE extra (x TEXT)", `table "extra"`},
+		{"an index", "CREATE INDEX tokens_role ON tokens(role)", `index "tokens_role"`},
+		{"a missing index", "DROP INDEX files_sha256", `index "files_sha256"`},
+		{"a changed table", "ALTER TABLE tokens ADD COLUMN note TEXT", `table "tokens"`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p := filepath.Join(t.TempDir(), "altered.db")
+			if err := os.WriteFile(p, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			db, err := openRaw(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.ExecContext(ctx, tc.alter); err != nil {
+				t.Fatal(err)
+			}
+			_ = db.Close()
+
+			target := t.TempDir()
+			_, _, err = Restore(ctx, target, p, false)
+			if err == nil || !strings.Contains(err.Error(), tc.naming) || !strings.Contains(err.Error(), "modelctl backup list") {
+				t.Fatalf("restore = %v; want a refusal naming %s and what to do next", err, tc.naming)
+			}
+			if _, err := os.Stat(filepath.Join(target, "registry.db")); !os.IsNotExist(err) {
+				t.Fatalf("a database was installed: %v", err)
+			}
+		})
+	}
+
+	// SQLite's own statistics, which ANALYZE writes, are not the registry's
+	// schema and change nothing it does.
+	t.Run("statistics from ANALYZE", func(t *testing.T) {
+		t.Parallel()
+		p := filepath.Join(t.TempDir(), "analyzed.db")
+		if err := os.WriteFile(p, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		db, err := openRaw(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, "ANALYZE"); err != nil {
+			t.Fatal(err)
+		}
+		_ = db.Close()
+		if _, _, err := Restore(ctx, t.TempDir(), p, false); err != nil {
+			t.Fatalf("an analyzed snapshot was refused: %v", err)
+		}
+	})
+}
+
+// Every earlier schema version restores, whether the database was written at
+// that version or brought up to the current one by migrating it.
+func TestRestoreAcceptsEverySchemaVersionTheRegistryWrote(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	builders := map[int]func(*testing.T, string){
+		1: func(t *testing.T, dir string) {
+			t.Helper()
+			db, err := openRaw(filepath.Join(dir, "registry.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = db.Close() }()
+			for _, stmt := range []string{schema, "PRAGMA user_version = 1"} {
+				if _, err := db.ExecContext(ctx, stmt); err != nil {
+					t.Fatal(err)
+				}
+			}
+		},
+		2: buildVersion2,
+		3: buildVersion3,
+		4: buildVersion4,
+	}
+	for version, build := range builders {
+		t.Run(fmt.Sprintf("version %d as written", version), func(t *testing.T) {
+			t.Parallel()
+			old := t.TempDir()
+			build(t, old)
+			info, _, err := Restore(ctx, t.TempDir(), filepath.Join(old, "registry.db"), false)
+			if err != nil || info.SchemaVersion != version {
+				t.Fatalf("restore = %+v, %v; want version %d accepted", info, err, version)
+			}
+		})
+		t.Run(fmt.Sprintf("version %d after its upgrade", version), func(t *testing.T) {
+			t.Parallel()
+			old := t.TempDir()
+			build(t, old)
+			r, err := Open(ctx, old, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = r.Close() }()
+			snap := filepath.Join(t.TempDir(), "upgraded.db")
+			if _, err := r.snapshot(ctx, snap); err != nil {
+				t.Fatalf("snapshot of an upgraded database: %v", err)
+			}
+			info, _, err := Restore(ctx, t.TempDir(), snap, false)
+			if err != nil || info.SchemaVersion != schemaVersion {
+				t.Fatalf("restore = %+v, %v", info, err)
+			}
+		})
+	}
+}
+
 // countRepos opens a database file as SQLite would after a restart,
 // replaying its write-ahead log if it has one, and counts repositories.
 func countRepos(ctx context.Context, path string) (int, error) {

@@ -157,6 +157,7 @@ type pullMetrics struct {
 	fetches         *metrics.CounterVec
 	fetchedBytes    *metrics.Counter
 	queueFull       *metrics.Counter
+	refusedFull     *metrics.Counter
 	streamsStarted  *metrics.Counter
 	streamsAborted  *metrics.Counter
 	// recorded is the commits counter's series for pull-through: a revision
@@ -224,6 +225,8 @@ func (m *serverMetrics) declare(version string, started time.Time) {
 		"Pull-through jobs waiting for a slot. A request that would add one past the limit is refused.").With()
 	m.pull.queueFull = set.Counter("modelregistry_pullthrough_queue_full_total",
 		"Requests answered 503 because the queue of waiting fetches was full.").With()
+	m.pull.refusedFull = set.Counter("modelregistry_pullthrough_refused_full_total",
+		"File fetches refused with 507 because they would take what the registry stores past its bound.").With()
 	m.pull.streamsStarted = set.Counter("modelregistry_pullthrough_streams_started_total",
 		"Responses that began sending a file while it was still being fetched.").With()
 	m.pull.streamsAborted = set.Counter("modelregistry_pullthrough_streams_aborted_total",
@@ -637,7 +640,9 @@ func pullOutcome(err error, listing bool) string {
 	switch pullCause(err, listing) {
 	case causeNone:
 		return outcomeSucceeded
-	case causeCancelled, causeStopping, causeBusy:
+	case causeCancelled, causeStopping, causeBusy, causeFull:
+		// causeFull and causeBusy refuse a job before it starts, so no job
+		// ends with them; a job that did would have done nothing.
 		return outcomeCancelled
 	case causeNotFound:
 		return outcomeNotFound // a listing's only: pullCause makes it upstream for a file

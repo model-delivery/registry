@@ -93,6 +93,7 @@ func cmdServe(e *env, args []string) error {
 	c.Var(&scopes, "upstream-scope", "the repositories an upstream is asked about, as N=patterns: its place in the --upstream list, then patterns in the form of --pull-through-allow, such as \"2=acme/*,datasets/acme/*\"; repeatable, once per upstream. An upstream with a scope is asked about nothing else, and a repository a scope matches is asked of no other upstream (env REGISTRY_UPSTREAM_SCOPE for the first, REGISTRY_UPSTREAM_SCOPE_2, ... for the others; any flag replaces them all)")
 	allowList := c.String("pull-through-allow", e.getenv("REGISTRY_PULL_THROUGH_ALLOW"), "repositories pull-through may fetch: comma-separated patterns over namespace/name, or datasets/namespace/name for a dataset, such as \"meta-llama/*,*/*-GGUF,datasets/acme/*\"; empty allows all (env REGISTRY_PULL_THROUGH_ALLOW)")
 	pullMaxFile := c.Int64("pull-through-max-file-bytes", c.envBytes("REGISTRY_PULL_THROUGH_MAX_FILE_BYTES"), "largest file pull-through fetches on demand, in bytes; 0 for no limit (env REGISTRY_PULL_THROUGH_MAX_FILE_BYTES)")
+	pullMaxTotal := c.Int64("pull-through-max-total-bytes", c.envBytes("REGISTRY_PULL_THROUGH_MAX_TOTAL_BYTES"), "refuse a pull-through fetch, with 507 \"registry full\", that would take the bytes of every file the registry stores past this; stored files are still served, and uploads and mirrors are not refused; 0 for no bound (env REGISTRY_PULL_THROUGH_MAX_TOTAL_BYTES)")
 	pullStream := c.Bool("pull-through-stream", c.envBoolOr("REGISTRY_PULL_THROUGH_STREAM", true), "send a file pull-through is fetching to the clients waiting for it while it arrives, holding back its end until it is verified; =false sends nothing until the file is stored (env REGISTRY_PULL_THROUGH_STREAM)")
 	maxBlob := c.Int64("max-blob-bytes", c.envBytes("REGISTRY_MAX_BLOB_BYTES"), "largest single file an upload may store, in bytes; 0 for no limit (env REGISTRY_MAX_BLOB_BYTES)")
 	envEvery, envKeep, err := backupSettings(e)
@@ -122,7 +123,7 @@ func cmdServe(e *env, args []string) error {
 	if *syncEvery != 0 && *syncEvery < minSyncInterval {
 		return usagef("--sync-interval must be a duration of at least five minutes, such as 1h or 15m; got %s", *syncEvery)
 	}
-	for name, limit := range map[string]int64{"--pull-through-max-file-bytes": *pullMaxFile, "--max-blob-bytes": *maxBlob} {
+	for name, limit := range map[string]int64{"--pull-through-max-file-bytes": *pullMaxFile, "--pull-through-max-total-bytes": *pullMaxTotal, "--max-blob-bytes": *maxBlob} {
 		if limit < 0 {
 			return usagef("%s must be a whole number of bytes, 0 for no limit; got %d", name, limit)
 		}
@@ -182,9 +183,10 @@ func cmdServe(e *env, args []string) error {
 		Logger:            log,
 		AccessLog:         *accessLog,
 
-		PullThroughMaxFileBytes: *pullMaxFile,
-		PullThroughNoStream:     !*pullStream,
-		MaxBlobBytes:            *maxBlob,
+		PullThroughMaxFileBytes:  *pullMaxFile,
+		PullThroughMaxTotalBytes: *pullMaxTotal,
+		PullThroughNoStream:      !*pullStream,
+		MaxBlobBytes:             *maxBlob,
 	})
 	ln, err := (&net.ListenConfig{}).Listen(e.ctx, "tcp", *addr)
 	if err != nil {

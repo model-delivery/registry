@@ -17,6 +17,7 @@ env REGISTRY_MAX_BLOB_BYTES
 env REGISTRY_PULL_THROUGH
 env REGISTRY_PULL_THROUGH_ALLOW
 env REGISTRY_PULL_THROUGH_MAX_FILE_BYTES
+env REGISTRY_PULL_THROUGH_MAX_TOTAL_BYTES
 env REGISTRY_PULL_THROUGH_STREAM
 env REGISTRY_REQUIRE_ADMIN_TOKEN
 env REGISTRY_REQUIRE_AUTH
@@ -47,6 +48,7 @@ flag --max-blob-bytes
 flag --pull-through
 flag --pull-through-allow
 flag --pull-through-max-file-bytes
+flag --pull-through-max-total-bytes
 flag --pull-through-stream
 flag --require-admin-token
 flag --require-auth

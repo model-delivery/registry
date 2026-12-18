@@ -57,6 +57,11 @@ type Config struct {
 	// demand. A larger one is refused with an error naming `modelctl
 	// mirror`. 0 means no limit.
 	PullThroughMaxFileBytes int64
+	// PullThroughMaxTotalBytes bounds what the registry stores, as far as
+	// pull-through goes: a file fetch that would take the bytes of every
+	// stored blob past it is refused with 507, and what is stored is still
+	// served. Uploads and mirrors are not refused. 0 means no bound.
+	PullThroughMaxTotalBytes int64
 	// PullThroughNoStream turns off sending a file to clients while
 	// pull-through is still fetching it (stream.go). With it set, nothing
 	// of a file is sent until all of it is stored and verified, and the
@@ -169,6 +174,7 @@ func New(reg *registry.Registry, cfg Config) *Server {
 		s.puller = newPuller(reg, s.upstreams, cfg.PullThroughAllow, cfg.PullThroughMaxFileBytes, cfg.Logger)
 		s.puller.ctx, s.puller.now = lifetime, s.now
 		s.puller.stream = !cfg.PullThroughNoStream
+		s.puller.maxTotalBytes = cfg.PullThroughMaxTotalBytes
 		s.puller.m = s.m.pull
 		s.puller.slots, s.puller.listings = slots.files, slots.listings
 	}
@@ -709,6 +715,7 @@ const (
 	causeCancelled       // the client went away
 	causeStopping        // the server is shutting down
 	causeBusy            // too many fetches are waiting already
+	causeFull            // a fetch would take what the registry stores past the operator's bound
 	// causeRequest is the request's own doing: a name that is not allowed,
 	// something the registry does not hold, a conflict with what it holds,
 	// a size limit. requestStatus says which.
@@ -752,6 +759,8 @@ func classify(err error) cause {
 		return causeStopping
 	case errors.Is(err, errPullBusy):
 		return causeBusy
+	case errors.As(err, new(errRegistryFull)):
+		return causeFull
 	case mirror.FromUpstream(err):
 		switch {
 		case errors.Is(err, mirror.ErrUpstreamNotFound):
@@ -782,6 +791,8 @@ func (c cause) level() slog.Level {
 	switch c {
 	case causeLocal:
 		return slog.LevelError
+	case causeFull:
+		return slog.LevelWarn // the operator has something to do
 	case causeNone, causeCancelled, causeStopping, causeBusy, causeRequest:
 		return slog.LevelInfo
 	}
@@ -802,6 +813,11 @@ func (c cause) status(err error) (int, string) {
 		return statusClientClosedRequest, ""
 	case causeStopping, causeBusy:
 		return http.StatusServiceUnavailable, ""
+	case causeFull:
+		// Not 503: that one clears by itself, and clients retry it. This
+		// one waits for an operator, and Hugging Face clients do not retry
+		// a 507.
+		return http.StatusInsufficientStorage, ""
 	case causeRequest:
 		return requestStatus(err)
 	case causeNotFound:

@@ -350,5 +350,12 @@ saying so; it does not pretend to succeed.
   Listings and file metadata answer immediately, and small files (tested
   in `test/e2e`, including against huggingface.co) arrive within the
   timeout.
+- **With `--pull-through-max-total-bytes`, a full registry answers
+  `507`.** A download that would start a fetch past the bound fails with
+  `507 Insufficient Storage` and a message beginning "registry full",
+  which `huggingface_hub` shows and does not retry
+  (`TestHubClientWhenTheRegistryIsFull`, which `snapshot_download`
+  exercises). Files already stored are still downloaded. Without the
+  setting nothing changes.
 - **Model cards are not rendered.** `README.md` is stored and served like
   any other file.

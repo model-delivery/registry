@@ -39,8 +39,9 @@ while that file is being received, because uploads are written to
 Hub can hold terabytes in thousands of files, and `modelctl mirror
 --repo-type dataset` copies a whole revision. Check a dataset's size
 upstream before mirroring it; with pull-through, set
-`REGISTRY_PULL_THROUGH_MAX_FILE_BYTES` and an allow list (below) so a
-request cannot start a fetch you did not plan for. Models and datasets
+`REGISTRY_PULL_THROUGH_MAX_FILE_BYTES`, `REGISTRY_PULL_THROUGH_MAX_TOTAL_BYTES`
+and an allow list (below) so a request cannot start a fetch you did not
+plan for. Models and datasets
 share the store: a file both contain is kept once.
 
 ## S3 storage
@@ -613,7 +614,7 @@ of:
 The server logs a warning at start if pull-through is on with neither.
 
 An allow list limits which repositories can be fetched, not how much of
-them. Two further bounds:
+them. Three further bounds:
 
 - `REGISTRY_PULL_THROUGH_MAX_FILE_BYTES` (or
   `--pull-through-max-file-bytes`) is the largest file fetched on demand,
@@ -628,9 +629,39 @@ them. Two further bounds:
   is answered `503` with `Retry-After`, saying the registry is busy
   fetching; requests for files already stored, or already being fetched,
   are not affected.
+- `REGISTRY_PULL_THROUGH_MAX_TOTAL_BYTES` (or
+  `--pull-through-max-total-bytes`) bounds what the registry stores, as
+  far as pull-through goes; unset or `0` means no bound, as before. It is
+  measured as the bytes of every stored file, however it came (pushed,
+  uploaded, mirrored or pulled through), each counted once: what
+  `modelregistry_storage_bytes` reports. A download that would start a
+  fetch past it is refused with `507 Insufficient Storage` and a message
+  that begins "registry full" and says what to do: free space with
+  `modelctl delete` and `modelctl gc`, or raise the setting.
+  `modelregistry_pullthrough_refused_full_total` counts the refusals.
 
-There is no total quota: watch free disk space, and see
-[Limits](#limits).
+  Only new fetches are refused. Files already stored are served, a
+  download that joins a fetch already under way is not refused, listings
+  and file metadata still answer, and uploads, `modelctl mirror` and
+  syncs of followed repositories are not limited by it (use
+  `REGISTRY_MAX_BLOB_BYTES` and the write role for those). So the bound
+  can be passed by them, and then pull-through stops until space is
+  freed.
+
+  The check costs no scan per request. The stored bytes are counted from
+  the database at most once every 15 seconds; in between, the registry
+  adds what pull-through has fetched since and the sizes of the fetches
+  under way. So space freed by a delete or `gc`, and bytes added by an
+  upload, are seen up to 15 seconds later. It is not a quota on the disk:
+  staging files, the database and backups are not counted, so leave
+  room beside it. `507` rather than `503` is deliberate: a `503` clears by
+  itself and clients retry it, while this waits for an operator, and
+  `huggingface_hub` does not retry it.
+
+Revision listings that pull-through records are not bounded by any of
+these: each is a few rows in the database per file listed, and the allow
+list and `REGISTRY_REQUIRE_AUTH` are what limit who can make the registry
+record them. Watch free disk space, and see [Limits](#limits).
 
 If you turn pull-through off later, revisions it recorded stay listed.
 Their fetched files are served; a request for one that was never fetched
@@ -1316,6 +1347,7 @@ not what it holds, and it does not grow with the number of models.
 | `modelregistry_pullthrough_fetches_in_flight` | gauge | | Pull-through jobs running now (file fetches and listing lookups). At most four file fetches run at once. |
 | `modelregistry_pullthrough_fetches_waiting` | gauge | | Jobs waiting for a slot; at most 64. |
 | `modelregistry_pullthrough_queue_full_total` | counter | | Requests answered `503` because that queue was full. |
+| `modelregistry_pullthrough_refused_full_total` | counter | | File fetches refused with `507` because they would take what the registry stores past `REGISTRY_PULL_THROUGH_MAX_TOTAL_BYTES`. Always `0` without that setting. |
 | `modelregistry_pullthrough_streams_started_total` | counter | | Responses that began sending a file while it was still being fetched. |
 | `modelregistry_pullthrough_streams_aborted_total` | counter | | Such responses cut off because the fetch failed, the content did not verify, or the server stopped. |
 | `modelregistry_pullthrough_distrusted_files` | gauge | | Files whose streamed fetch failed after bytes were sent; see [the first download](#the-first-download-of-a-file). Back to `0` at a restart. |
@@ -1597,6 +1629,7 @@ slowly. Everything else a client sends is small, and is held to that:
 |---|---|
 | One uploaded file | `REGISTRY_MAX_BLOB_BYTES` (`--max-blob-bytes`), in bytes. Unset or `0`: no limit. |
 | One file fetched by pull-through | `REGISTRY_PULL_THROUGH_MAX_FILE_BYTES` (`--pull-through-max-file-bytes`). Unset or `0`: no limit. See [pull-through caching](#pull-through-caching). |
+| All that pull-through may fill | `REGISTRY_PULL_THROUGH_MAX_TOTAL_BYTES` (`--pull-through-max-total-bytes`): no new fetch once every stored file together would pass it. Unset or `0`: no bound. See [pull-through caching](#pull-through-caching). |
 | A commit from a Hugging Face client (`hf upload`, `create_commit`) | 4 GiB for the whole request, which carries only the files of 10 MiB or less; larger files travel separately and are not counted. |
 | A JSON request to the API | 64 MiB, and the body must arrive within 30 seconds. |
 | A web UI form | 64 KiB, and the body must arrive within 30 seconds. |

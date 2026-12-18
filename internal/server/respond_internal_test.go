@@ -52,6 +52,7 @@ func TestStatusFor(t *testing.T) {
 		{"upstream pointed somewhere unsafe", mirror.ErrUnsafeUpstream, 502, ""},
 		{"over a size limit", wrapped(errTooLarge{"too large"}), 413, ""},
 		{"too many fetches waiting", errPullBusy, 503, ""},
+		{"the registry is full", wrapped(errRegistryFull{path: "model.bin", size: 10, limit: 5}), 507, ""},
 		{"the server is stopping", errShuttingDown, 503, ""},
 		{"the client went away", wrapped(context.Canceled), statusClientClosedRequest, ""},
 		{"anything else", errors.New("disk on fire"), 500, ""},
@@ -157,6 +158,9 @@ func TestEveryFailureHasOneCause(t *testing.T) {
 		{"the client went away", wrapped(context.Canceled), causeCancelled, 499, outcomeCancelled, outcomeCancelled, outcomeLocal},
 		{"the server is stopping", errShuttingDown, causeStopping, 503, outcomeCancelled, outcomeCancelled, outcomeLocal},
 		{"too many fetches waiting", errPullBusy, causeBusy, 503, outcomeCancelled, outcomeCancelled, outcomeLocal},
+		// The operator's bound on what is stored: refused before a job
+		// starts, so no job ends with it, and no sync is ever refused.
+		{"the registry is full", errRegistryFull{path: "model.bin", size: 10, limit: 5}, causeFull, 507, outcomeCancelled, outcomeCancelled, outcomeLocal},
 
 		// The request's own doing. Work the registry does by itself has no
 		// request to blame, so there they are its own failure, except a
@@ -236,6 +240,7 @@ func TestPullFailureIsTheUpstreamsOnlyWhenTheUpstreamCausedIt(t *testing.T) {
 		{"upstream denied access", mirror.ErrUpstreamAuth, 502},
 		{"the request was cancelled", context.Canceled, statusClientClosedRequest},
 		{"too many fetches waiting", errPullBusy, 503},
+		{"the registry is full", errRegistryFull{path: "model.bin", size: 10, limit: 5}, 507},
 		{"the server is stopping", errShuttingDown, 503},
 	}
 	for _, tc := range tests {

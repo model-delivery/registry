@@ -533,7 +533,7 @@ on the registry or on a client:
 - **A failure before the first byte is still a status.** The response
   begins when there is a byte to send. A fetch that fails before that is
   answered `502` or `500` as described above; so is a file over the size
-  limit, and a full queue.
+  limit, a full queue, and a registry past its total bound.
 - **A file whose streamed fetch failed is distrusted.** A client keeps
   what it received and may ask for the rest. While the same fetch is in
   flight that is safe, and is served from it. After the fetch has failed

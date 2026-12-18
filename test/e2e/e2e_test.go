@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"maps"
 	"net/http"
 	"net/url"
@@ -373,6 +374,56 @@ func TestHubClientPullThrough(t *testing.T) {
 	// With the upstream gone, a second client still downloads everything.
 	hub.StopServing()
 	checkSnapshot(t, local, "acme/on-demand", pushed.SHA, hfDownload(t, local.URL, "acme/on-demand", pushed.SHA, "config.json"))
+}
+
+// TestHubClientWhenTheRegistryIsFull downloads through pull-through with a
+// bound on what the registry stores that leaves no room for the large
+// file. huggingface_hub fails with the registry's message, and asks once:
+// it does not retry a 507, which waits for an operator.
+func TestHubClientWhenTheRegistryIsFull(t *testing.T) {
+	python(t)
+	ctx := context.Background()
+	files := map[string]string{
+		"config.json":       `{"model_type":"tiny"}`,
+		"model.safetensors": strings.Repeat("\x00weights\xff", 100_000),
+		"sub/vocab.txt":     "a\nb\n",
+	}
+	dir := t.TempDir()
+	for p, content := range files {
+		full := filepath.Join(dir, filepath.FromSlash(p))
+		if err := os.MkdirAll(filepath.Dir(full), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hub := regtest.Start(t, server.Config{AnonymousRead: true})
+	if _, err := client.New(hub.URL, hub.Write).Push(ctx, dir, "acme/full", client.PushOptions{Branch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	bound := int64(len(files["config.json"]) + len(files["sub/vocab.txt"]))
+	local := regtest.Start(t, server.Config{AnonymousRead: true, Upstream: hub.URL, PullThrough: true, PullThroughMaxTotalBytes: bound})
+
+	_, stderr, err := runDownload(t, local.URL, "", "acme/full", "main", "config.json")
+	if err == nil {
+		t.Fatal("the download succeeded with no room for model.safetensors")
+	}
+	if !strings.Contains(stderr, "507") || !strings.Contains(stderr, "registry full") || !strings.Contains(stderr, "modelctl gc") {
+		t.Fatalf("huggingface_hub did not show the registry's reason:\n%s", stderr)
+	}
+	resp, err := http.Get(local.URL + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	metrics, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(metrics), "\nmodelregistry_pullthrough_refused_full_total 1\n") {
+		t.Fatalf("want exactly one refusal: huggingface_hub asked again, or was never refused")
+	}
 }
 
 // s3Stores returns the S3 backends to test against: always the in-memory

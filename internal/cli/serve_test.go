@@ -148,7 +148,7 @@ func TestServeSizeLimits(t *testing.T) {
 		}
 	})
 
-	for _, key := range []string{"REGISTRY_MAX_BLOB_BYTES", "REGISTRY_PULL_THROUGH_MAX_FILE_BYTES"} {
+	for _, key := range []string{"REGISTRY_MAX_BLOB_BYTES", "REGISTRY_PULL_THROUGH_MAX_FILE_BYTES", "REGISTRY_PULL_THROUGH_MAX_TOTAL_BYTES"} {
 		t.Run(key+" that is not a number stops the server from starting", func(t *testing.T) {
 			t.Parallel()
 			env := map[string]string{"REGISTRY_ADMIN_TOKEN": admin, key: "10GB"}

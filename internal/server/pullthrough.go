@@ -80,6 +80,20 @@ func (e errFileTooLarge) Error() string {
 		"raise that setting, or fetch the file ahead of time with `%s`", e.path, kit.HumanBytes(e.size), e.limit, mirrorCommand(e.repo))
 }
 
+// errRegistryFull refuses a new file fetch that would take what the
+// registry stores past the operator's bound on it. It does not clear by
+// itself: an operator frees space or raises the bound.
+type errRegistryFull struct {
+	path        string
+	size, limit int64
+}
+
+func (e errRegistryFull) Error() string {
+	return fmt.Sprintf("registry full: fetching %s (%s) would take what this registry stores past REGISTRY_PULL_THROUGH_MAX_TOTAL_BYTES (%s); "+
+		"files it already holds are still served. An operator can free space with `modelctl gc` (after `modelctl delete` of what is no longer needed) or raise that setting",
+		e.path, kit.HumanBytes(e.size), kit.HumanBytes(e.limit))
+}
+
 const (
 	// How long an upstream "not found" is remembered, so a client retrying
 	// a wrong name does not turn into a stream of upstream requests.
@@ -116,6 +130,10 @@ type puller struct {
 	allow     []string
 	// maxFileBytes is the largest file fetched on demand; 0 means no limit.
 	maxFileBytes int64
+	// maxTotalBytes bounds what the registry stores, as far as fetching on
+	// demand goes: a new file fetch that would take it past this is refused
+	// (errRegistryFull). 0 means no bound. See admitFetch.
+	maxTotalBytes int64
 	// stream sends a file to the clients waiting for it while it is being
 	// fetched (stream.go). Off, a file is only served once it is stored.
 	stream bool
@@ -148,6 +166,16 @@ type puller struct {
 	allGone  sync.Once
 	slots    chan struct{} // file fetches in progress
 	listings chan struct{} // revision listings in progress
+
+	// What the registry stores, as admitFetch reckons it: counted, the bytes
+	// of every blob as the database had them at countedAt; fetchedSince,
+	// what fetches have stored since; reserved, the sizes of the file
+	// fetches under way. countMu lets one request at a time count.
+	countMu      sync.Mutex
+	counted      int64
+	countedAt    time.Time
+	fetchedSince int64
+	reserved     int64
 }
 
 // pullJob is one fetch in progress, shared by every request that wants
@@ -165,6 +193,12 @@ type pullJob[T any] struct {
 	// over, before anyone waiting on done is released. ctx is for its log
 	// lines.
 	ended func(ctx context.Context, err error)
+	// admit, when set, is asked under the coordinator's lock whether the
+	// job may start, and only when it would start: a request that joins a
+	// job already under way is never refused by it. release undoes what
+	// admit took, under the same lock, when the job is taken off the books.
+	admit   func() error
+	release func()
 	// started and finished, when set, count the job: started when it is
 	// taken on, which a request that joins an existing job does not do
 	// again, and finished with how it ended.
@@ -264,9 +298,14 @@ func joinJob[T any](p *puller, jobs map[string]*pullJob[T], pool chan struct{}, 
 		p.m.queueFull.Inc()
 		return nil, errPullBusy
 	}
+	job := fresh
+	if job.admit != nil {
+		if err := job.admit(); err != nil {
+			return nil, err
+		}
+	}
 	p.waiting++
 	p.running++
-	job := fresh
 	jobs[key] = job
 	job.started.Inc()
 	// Deliberately not the request's context: the fetch must outlive the
@@ -283,6 +322,9 @@ func joinJob[T any](p *puller, jobs map[string]*pullJob[T], pool chan struct{}, 
 			job.finished(job.err)
 		}
 		p.finish(func() {
+			if job.release != nil {
+				job.release()
+			}
 			delete(jobs, key)
 			close(job.done)
 		})
@@ -476,6 +518,13 @@ func (p *puller) fetchFile(ctx context.Context, c registry.Commit, f registry.Fi
 		return nil, errFileTooLarge{repo: c.Key(), path: f.Path, size: f.Size, limit: p.maxFileBytes}
 	}
 	job := newJob[struct{}]()
+	if p.maxTotalBytes > 0 {
+		if err := p.count(ctx); err != nil {
+			return nil, err
+		}
+		job.admit = func() error { return p.admitFetch(f) }
+		job.release = func() { p.reserved -= f.Size }
+	}
 	job.origin = jobIDs(ctx)
 	job.started = p.m.fetchesStarted
 	job.finished = func(err error) { p.m.fetches.With(pullOutcome(err, false)).Inc() }
@@ -499,11 +548,60 @@ func (p *puller) fetchFile(ctx context.Context, c registry.Commit, f registry.Fi
 		}
 		if downloaded {
 			p.m.fetchedBytes.Add(f.Size)
+			p.mu.Lock()
+			p.fetchedSince += f.Size
+			p.mu.Unlock()
 		}
 		p.log.InfoContext(ctx, "pull-through fetched a file", "repo", c.Key(), "sha", c.SHA, "path", f.Path, "bytes", f.Size,
 			"took", p.now().Sub(started).Round(time.Millisecond))
 		return struct{}{}, nil
 	})
+}
+
+// count makes sure what admitFetch reckons the registry stores was counted
+// from the database no longer than catalogueTTL ago, counting it again
+// otherwise. That is one statement over the blobs table, at most once per
+// catalogueTTL however many requests arrive, never one per request.
+//
+// The bytes fetched while the count runs may be counted twice until the
+// next count, never left out: the reckoning errs toward refusing early.
+// Bytes stored by a push or a mirror, and bytes freed by gc or a delete,
+// are seen at the next count.
+func (p *puller) count(ctx context.Context) error {
+	p.countMu.Lock()
+	defer p.countMu.Unlock()
+	now := p.now()
+	p.mu.Lock()
+	fresh := !p.countedAt.IsZero() && now.Sub(p.countedAt) < catalogueTTL && !now.Before(p.countedAt)
+	before := p.fetchedSince
+	p.mu.Unlock()
+	if fresh {
+		return nil
+	}
+	_, stored, err := p.reg.BlobTotals(ctx)
+	if err != nil {
+		return fmt.Errorf("count what the registry stores: %w", err)
+	}
+	p.mu.Lock()
+	p.counted, p.countedAt = stored, now
+	p.fetchedSince -= before
+	p.mu.Unlock()
+	return nil
+}
+
+// admitFetch decides, under the coordinator's lock, whether a new fetch of
+// f may start under maxTotalBytes, and if so reserves its size until the
+// fetch is over. What counts is every blob the registry stores, however it
+// came (upload, mirror, pull-through), plus what fetches under way will
+// add. Only fetching on demand is refused; uploads and mirrors are not, and
+// neither is serving what is stored.
+func (p *puller) admitFetch(f registry.File) error {
+	if p.counted+p.fetchedSince+p.reserved+f.Size > p.maxTotalBytes {
+		p.m.refusedFull.Inc()
+		return errRegistryFull{path: f.Path, size: f.Size, limit: p.maxTotalBytes}
+	}
+	p.reserved += f.Size
+	return nil
 }
 
 // distrust records that bytes of f were sent to a client while it was being

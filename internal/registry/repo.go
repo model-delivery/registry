@@ -67,14 +67,6 @@ func ParseRepoType(s string) (RepoType, error) {
 // out for models (encoding/json's omitzero) and is unchanged for them.
 func (t RepoType) IsZero() bool { return t == "" || t == TypeModel }
 
-// OrModel is t, or TypeModel when t is empty.
-func (t RepoType) OrModel() RepoType {
-	if t == "" {
-		return TypeModel
-	}
-	return t
-}
-
 // RepoKey is how this package addresses a repository: the name of a model,
 // and "datasets/" and the name of a dataset. That is the path the Hub gives
 // each in its URLs, and it keeps a model and a dataset of the same name

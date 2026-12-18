@@ -553,7 +553,7 @@ func (p *Plan) lazyInput(branch string) registry.LazyInput {
 
 // RecordLazy records the revision from its upstream file listing without
 // fetching any content. Every file is listed with its size and digest;
-// FetchFile brings in one file's bytes when it is first wanted.
+// FetchFileFrom brings in one file's bytes when it is first wanted.
 //
 // This is what pull-through calls, on a reader's request, so it only ever
 // records into a repository that is new or that came from an upstream; for
@@ -572,29 +572,21 @@ func (p *Plan) RecordLazy(ctx context.Context, reg *registry.Registry) (registry
 	return reg.CommitLazy(ctx, in)
 }
 
-// FetchFile fetches the content of one pending file of revision c from up,
-// verifies it against the digest recorded for it, and marks it stored.
-func FetchFile(ctx context.Context, up *Upstream, reg *registry.Registry, c registry.Commit, f registry.File) error {
-	_, err := FetchFileFollowed(ctx, up, reg, c, f, nil)
-	return err
-}
-
-// FetchFileFollowed is FetchFile with a tail on the download, so the
-// caller's readers can follow the bytes while they arrive (blob.Tail says
-// what such a reader may rely on). The tail is used only if the content has
-// to be downloaded; ending it is the caller's business either way.
+// FetchFileFrom fetches the content of one pending file of revision c,
+// verifies it against the digest recorded for it, and marks it stored. It
+// asks the upstreams in turn: first the one the revision's listing came
+// from (c.Upstream), then the others in order. The content is verified
+// whichever upstream sends it.
 //
-// downloaded reports whether the content came from the upstream now, and
+// tail, when not nil, follows the download, so the caller's readers can
+// see the bytes while they arrive (blob.Tail says what such a reader may
+// rely on). It is used only if the content has to be downloaded; ending it
+// is the caller's business either way. Once bytes of a followed download
+// have reached the tail, a failure is final: no other upstream is asked
+// for the rest.
+//
+// downloaded reports whether the content came from an upstream now, and
 // not from a blob the registry already stored.
-func FetchFileFollowed(ctx context.Context, up *Upstream, reg *registry.Registry, c registry.Commit, f registry.File, tail *blob.Tail) (downloaded bool, err error) {
-	return FetchFileFrom(ctx, Single(up), reg, c, f, tail)
-}
-
-// FetchFileFrom is FetchFileFollowed from the upstreams: first the one the
-// revision's listing came from (c.Upstream), then the others in order. The
-// content is verified against the digest recorded for the file whichever
-// upstream sends it. Once bytes of a followed download have reached the
-// tail, a failure is final: no other upstream is asked for the rest.
 func FetchFileFrom(ctx context.Context, set *Upstreams, reg *registry.Registry, c registry.Commit, f registry.File, tail *blob.Tail) (downloaded bool, err error) {
 	return FetchFileWatched(ctx, set, reg, c, f, tail, nil)
 }

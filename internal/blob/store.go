@@ -77,7 +77,8 @@ type Presigner interface {
 	PresignGet(ctx context.Context, sha256 string, ttl time.Duration) (string, error)
 }
 
-// The kinds of store, as Kind names them.
+// The kinds of store, as Kind names them. The first two are also the
+// values of the server's storage setting (REGISTRY_STORAGE).
 const (
 	KindFilesystem = "filesystem"
 	KindS3         = "s3"

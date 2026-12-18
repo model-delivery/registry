@@ -225,7 +225,7 @@ func MirrorRefsFrom(ctx context.Context, set *Upstreams, reg *registry.Registry,
 	if err := set.bind(ctx, reg, rt, lister, opt.Rebound); err != nil {
 		return RefsResult{}, err
 	}
-	m := refMirror{set: set, lister: lister, reg: reg, key: key, opt: opt, progress: opt.Progress}
+	m := refMirror{set: set, lister: lister, reg: reg, key: key, opt: opt}
 	switch repo, err := reg.GetRepo(ctx, key); {
 	case errors.Is(err, registry.ErrRepoNotFound):
 	case err != nil:
@@ -240,8 +240,8 @@ func MirrorRefsFrom(ctx context.Context, set *Upstreams, reg *registry.Registry,
 		}
 	}
 
-	if m.progress == nil {
-		m.progress = func(Event) {}
+	if m.opt.Progress == nil {
+		m.opt.Progress = func(Event) {}
 	}
 	if m.opt.Describe == nil {
 		m.opt.Describe = func(err error) string { return err.Error() }
@@ -249,7 +249,7 @@ func MirrorRefsFrom(ctx context.Context, set *Upstreams, reg *registry.Registry,
 	out := RefsResult{Repo: key}
 	report := func(r RefResult) {
 		out.Refs = append(out.Refs, r)
-		m.progress(r.event())
+		m.opt.Progress(r.event())
 	}
 
 	upstream := map[string]registry.RefKind{}
@@ -299,11 +299,10 @@ type refMirror struct {
 	set *Upstreams
 	// lister is the upstream that listed the refs, and the one each ref's
 	// listing is asked of.
-	lister   member
-	reg      *registry.Registry
-	key      string
-	opt      Options
-	progress func(Event)
+	lister member
+	reg    *registry.Registry
+	key    string
+	opt    Options
 
 	downloaded, reused int64
 }
@@ -367,7 +366,7 @@ func (m *refMirror) one(ctx context.Context, u UpstreamRef, h registry.Ref) RefR
 		// The done line of each revision is not the end of this mirror.
 		Progress: func(e Event) {
 			if e.Event != EventDone {
-				m.progress(e)
+				m.opt.Progress(e)
 			}
 		},
 	})

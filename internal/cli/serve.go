@@ -53,12 +53,6 @@ const (
 	logFormatJSON = "json"
 )
 
-// The kinds of storage for model files.
-const (
-	storageFilesystem = "filesystem"
-	storageS3         = "s3"
-)
-
 // What --help says about the settings that have no flag.
 const (
 	restoreEnvOnlyNote = `S3 keys are read from the environment only, never from flags, because a
@@ -156,8 +150,8 @@ func cmdServe(e *env, args []string) error {
 	if err != nil {
 		return err
 	}
-	redirect := *s3Redirect && *storage.kind == storageS3
-	if *storage.kind == storageS3 {
+	redirect := *s3Redirect && *storage.kind == blob.KindS3
+	if *storage.kind == blob.KindS3 {
 		log.Info("storing model files in S3", "bucket", *storage.bucket, "endpoint", *storage.endpoint, "prefix", *storage.prefix, "redirect_downloads", redirect)
 	}
 	if *restoreEmpty {
@@ -416,7 +410,7 @@ type storageFlags struct {
 func (c *command) storageFlags(kindUsage string) *storageFlags {
 	e := c.e
 	return &storageFlags{
-		kind:     c.String("storage", e.envOr("REGISTRY_STORAGE", storageFilesystem), kindUsage),
+		kind:     c.String("storage", e.envOr("REGISTRY_STORAGE", blob.KindFilesystem), kindUsage),
 		bucket:   c.String("s3-bucket", e.getenv("REGISTRY_S3_BUCKET"), "with s3 storage: the bucket, which must exist (env REGISTRY_S3_BUCKET)"),
 		endpoint: c.String("s3-endpoint", e.getenv("REGISTRY_S3_ENDPOINT"), "with s3 storage: the service's URL; empty for AWS (env REGISTRY_S3_ENDPOINT)"),
 		region:   c.String("s3-region", e.envOr("REGISTRY_S3_REGION", e.getenv("AWS_REGION")), "with s3 storage: the region (env REGISTRY_S3_REGION, then AWS_REGION)"),
@@ -428,9 +422,9 @@ func (c *command) storageFlags(kindUsage string) *storageFlags {
 // part of its configuration that has no flag.
 func (s *storageFlags) open(e *env, data string) (blob.Store, error) {
 	switch *s.kind {
-	case storageFilesystem:
+	case blob.KindFilesystem:
 		return blob.NewFS(data)
-	case storageS3:
+	case blob.KindS3:
 		if *s.bucket == "" {
 			return nil, usagef("--storage s3 needs a bucket: set --s3-bucket or REGISTRY_S3_BUCKET")
 		}
@@ -445,7 +439,7 @@ func (s *storageFlags) open(e *env, data string) (blob.Store, error) {
 			StagingDir:   datadir.Dir(data).Staging(),
 		})
 	}
-	return nil, usagef("unknown --storage %q: use %s or %s", *s.kind, storageFilesystem, storageS3)
+	return nil, usagef("unknown --storage %q: use %s or %s", *s.kind, blob.KindFilesystem, blob.KindS3)
 }
 
 // lastNumberedToken is the highest n for which REGISTRY_UPSTREAM_TOKEN_<n>

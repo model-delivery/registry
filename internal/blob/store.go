@@ -52,6 +52,8 @@ type Info struct {
 type Staged interface {
 	Info() Info
 	// Publish makes the blob visible under its digest. It is idempotent.
+	// What is stored under the digest afterwards is the verified bytes: a
+	// copy already there is replaced, never trusted because of its name.
 	Publish(ctx context.Context) error
 	// Discard drops the staged bytes. It is safe to call after Publish.
 	Discard()
@@ -152,22 +154,28 @@ func (s *FS) Stage(ctx context.Context, r io.Reader, want Expect) (Staged, error
 
 // publish moves a staged file to its digest path. A rename is atomic, so
 // the blob is either fully present under its name or absent.
-func (s *FS) publish(_ context.Context, tmp string, info Info) error {
+//
+// It replaces a file that is already there, which costs nothing more than
+// keeping it: a copy changed on disk since it was stored is not trusted to
+// be the content its name says, and storing the file again repairs it.
+// Where the rename cannot replace it (on Windows, while the file is open
+// for a download), the copy there is read back and kept only if it is
+// intact.
+func (s *FS) publish(ctx context.Context, tmp string, info Info) error {
 	dst, err := s.path(info.SHA256)
 	if err != nil {
 		return err
-	}
-	if _, err := os.Stat(dst); err == nil {
-		return nil // same digest means same bytes: keep the copy already published
 	}
 	if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
 		return fmt.Errorf("fs: publish %s: %w", info.SHA256, err)
 	}
 	if err := os.Rename(tmp, dst); err != nil {
-		if _, statErr := os.Stat(dst); statErr == nil {
-			return nil // lost a race against an identical upload
+		if _, statErr := os.Stat(dst); statErr != nil {
+			return fmt.Errorf("fs: publish %s: %w", info.SHA256, err)
 		}
-		return fmt.Errorf("fs: publish %s: %w", info.SHA256, err)
+		if checkErr := Check(ctx, s, info.SHA256, info.Size); checkErr != nil {
+			return fmt.Errorf("fs: publish %s: the stored copy could not be replaced (%w) and is not intact: %w; try again once it is not being read", info.SHA256, err, checkErr)
+		}
 	}
 	return nil
 }

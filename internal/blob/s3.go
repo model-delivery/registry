@@ -108,14 +108,21 @@ func (s *S3) Stage(ctx context.Context, r io.Reader, want Expect) (Staged, error
 }
 
 // publish uploads a staged file to the bucket under its digest.
+//
+// It uploads even when an object is already there. Nothing the bucket can
+// say about that object vouches for its content against someone who can
+// write to the bucket: its size and metadata are theirs to set, its ETag is
+// not a digest of the content on every service or for every kind of
+// upload, and a checksum the service computed is not offered by every
+// S3-compatible service. Reading the object back to compare would cost as
+// much as the upload. The bytes are on local disk already, verified, and
+// a publish over an existing object is rare (the registry skips an upload
+// whose blob it has recorded), so the verified copy is sent: storing a
+// file again then also repairs a copy that was damaged in the bucket.
 func (s *S3) publish(ctx context.Context, tmp string, info Info) error {
 	key, err := s.key(info.SHA256)
 	if err != nil {
 		return err
-	}
-	// Same digest and size means the object is already there.
-	if cur, err := s.client.StatObject(ctx, s.bucket, key, minio.StatObjectOptions{}); err == nil && cur.Size == info.Size {
-		return nil
 	}
 	f, err := os.Open(tmp) //nolint:gosec // a staging file this store just wrote.
 	if err != nil {

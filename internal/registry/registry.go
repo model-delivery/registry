@@ -419,7 +419,8 @@ func parseTime(s string) (time.Time, error) {
 // ---- blobs ----
 
 // PutBlob stores the bytes from rd after verifying them against want.
-// Storing bytes that are already present is a cheap no-op.
+// Storing bytes that are already present replaces the stored copy with the
+// verified one (see blob.Store), and refreshes the record.
 func (r *Registry) PutBlob(ctx context.Context, rd io.Reader, want blob.Expect) (blob.Info, error) {
 	st, err := r.blobs.Stage(ctx, rd, want)
 	if err != nil {

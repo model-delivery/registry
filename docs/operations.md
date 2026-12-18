@@ -109,6 +109,13 @@ multipart uploads after a day or two cleans up after a crash mid-upload.
 Do not add a rule that expires or deletes objects: the registry decides
 what is unreferenced, with `modelctl gc`.
 
+A file received for a digest the bucket already holds is uploaded again
+and replaces the object, so that a copy changed in the bucket is never
+kept in place of verified content. This is rare: uploads and mirrors skip
+content the registry has a record of. With versioning on, the copy it
+replaces stays as a noncurrent version; a rule that expires noncurrent
+versions frees it.
+
 **Moving existing data into S3.** There is no migration command yet. To
 move, copy `data/blobs/` into the bucket keeping the layout
 (`blobs/sha256/ab/abcd...` becomes `<prefix>/sha256/ab/abcd...`), then
@@ -1291,21 +1298,19 @@ What to expect:
 To put a file right you need its correct content again, from wherever it
 came from.
 
-1. If the file is `damaged`, remove the stored copy by hand:
-   `data/blobs/sha256/<first two characters>/<digest>` on disk, or the
-   object `<prefix>/sha256/<first two characters>/<digest>` in the bucket.
-   The registry never replaces what is stored under a digest, because the
-   same name means the same content, so a damaged copy has to go first. A
-   `missing` file needs nothing removed.
-2. Upload the correct content under the same digest. It is accepted only
-   if it hashes to that digest:
+1. Upload the correct content under the same digest. It is accepted only
+   if it hashes to that digest, and it then replaces whatever is stored
+   under that digest, damaged or not:
 
    ```bash
    curl -X PUT -H "Authorization: Bearer $MODELCTL_TOKEN" --data-binary @model.safetensors \
      http://localhost:8080/api/v1/blobs/<digest>
    ```
 
-3. Run `modelctl verify` again.
+   On Windows, with filesystem storage, a copy that is being downloaded
+   cannot be replaced; the upload then fails with a message saying so, and
+   can be sent again.
+2. Run `modelctl verify` again.
 
 `modelctl push` and `modelctl mirror` do not repair a file: both skip
 content the registry already has a record of. For a file that belongs to

@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -485,6 +486,97 @@ func TestCheck(t *testing.T) {
 				t.Fatalf("a malformed digest: %v, want ErrNotFound", err)
 			}
 		})
+	}
+}
+
+// Publishing verified bytes leaves those bytes in storage, whatever was
+// stored under the digest before. A copy that was changed behind the
+// store's back, even to other bytes of the same size, is replaced, so that
+// storing the file again repairs it.
+func TestPublishReplacesADamagedCopy(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	data := []byte(strings.Repeat("model weights ", 20000))
+	d := kit.SHA256Hex(data)
+	flipped := bytes.Clone(data)
+	flipped[len(flipped)/2] ^= 0x01
+
+	for _, b := range damageables {
+		t.Run(b.name, func(t *testing.T) {
+			t.Parallel()
+			store, overwrite, _ := b.open(t)
+			put := func() {
+				t.Helper()
+				st, err := store.Stage(ctx, bytes.NewReader(data), blob.Expect{SHA256: d, Size: int64(len(data))})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := st.Publish(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			put()
+			overwrite(d, flipped)
+			if err := blob.Check(ctx, store, d, int64(len(data))); !errors.Is(err, blob.ErrMismatch) {
+				t.Fatalf("the damage did not take: %v", err)
+			}
+			put()
+			if err := blob.Check(ctx, store, d, int64(len(data))); err != nil {
+				t.Fatalf("after storing the file again: %v; want the damaged copy replaced", err)
+			}
+		})
+	}
+}
+
+// While a copy is being read, a backend may not be able to replace it (a
+// file open on Windows cannot be renamed over). Publishing then succeeds
+// only if what is stored is intact, and never leaves a damaged copy behind
+// a success.
+func TestPublishOverACopyBeingRead(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	data := []byte(strings.Repeat("model weights ", 20000))
+	d := kit.SHA256Hex(data)
+	flipped := bytes.Clone(data)
+	flipped[len(flipped)/2] ^= 0x01
+
+	for _, b := range damageables {
+		for _, damaged := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, damaged %v", b.name, damaged), func(t *testing.T) {
+				t.Parallel()
+				store, overwrite, _ := b.open(t)
+				put := func() error {
+					st, err := store.Stage(ctx, bytes.NewReader(data), blob.Expect{SHA256: d, Size: int64(len(data))})
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer st.Discard()
+					return st.Publish(ctx)
+				}
+				if err := put(); err != nil {
+					t.Fatal(err)
+				}
+				if damaged {
+					overwrite(d, flipped)
+				}
+				reader, _, err := store.Open(ctx, d)
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = put()
+				_ = reader.Close()
+				switch {
+				case err == nil:
+					if checkErr := blob.Check(ctx, store, d, int64(len(data))); checkErr != nil {
+						t.Fatalf("publish succeeded and left %v", checkErr)
+					}
+				case !damaged:
+					t.Fatalf("publishing over an intact copy being read: %v", err)
+				case !strings.Contains(err.Error(), "try again"):
+					t.Fatalf("publish = %v; want it to say what to do", err)
+				}
+			})
+		}
 	}
 }
 

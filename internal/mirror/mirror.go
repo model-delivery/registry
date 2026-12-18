@@ -659,7 +659,7 @@ type progressReader struct {
 func (r progressReader) Read(b []byte) (int, error) {
 	n, err := r.r.Read(b)
 	r.p.read.Add(int64(n))
-	if errors.Is(err, io.EOF) {
+	if ended(err) {
 		r.p.done.Store(true)
 	}
 	return n, err
@@ -730,7 +730,7 @@ func (s *Upstreams) ensureBlob(ctx context.Context, order []member, reg *registr
 			// failure before the first byte can still go to the next one.
 			buf := make([]byte, peekBytes)
 			n, err := io.ReadAtLeast(body, buf, 1)
-			if err != nil && !errors.Is(err, io.EOF) {
+			if err != nil && !ended(err) {
 				return err
 			}
 			src = io.MultiReader(bytes.NewReader(buf[:n]), body)

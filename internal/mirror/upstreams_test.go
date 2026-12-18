@@ -64,6 +64,13 @@ func newSeenHub(t *testing.T, files map[string]string) *seenHub {
 		h.seen = append(h.seen, seenRequest{path: r.URL.Path, auth: r.Header.Get("Authorization")})
 		h.mu.Unlock()
 		switch h.mode.Load().(string) {
+		case "stopped":
+			// Unreachable: the connection is dropped unanswered. The hub
+			// is not closed, which would free its port for another test's
+			// server to be given while this one is still asked.
+			if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+				_ = conn.Close()
+			}
 		case "absent":
 			w.Header().Set("X-Error-Code", "RepoNotFound")
 			http.NotFound(w, r)
@@ -158,9 +165,6 @@ func TestPrepareAsksTheUpstreamsInOrder(t *testing.T) {
 			first, second := newSeenHub(t, copyFiles()), newSeenHub(t, copyFiles())
 			first.set(tc.first)
 			second.set(tc.other)
-			if tc.first == "stopped" {
-				first.Close()
-			}
 			set := upstreams(t, nil, []string{first.URL, second.URL}, []string{"token-one", "token-two"})
 			plan, err := PrepareFrom(ctx, set, "acme/tiny", "main")
 			if tc.wantFrom != 0 {
@@ -445,7 +449,7 @@ func TestFollowedFetchFallsBackBeforeTheFirstByte(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first.Close()
+	first.set("stopped")
 	files, err := reg.Files(ctx, c)
 	if err != nil {
 		t.Fatal(err)

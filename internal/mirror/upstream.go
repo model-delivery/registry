@@ -63,13 +63,22 @@ func FromUpstream(err error) bool {
 		errors.Is(err, ErrUpstreamAuth) || errors.Is(err, ErrUnsafeUpstream)
 }
 
+// ended reports whether err is the end of a body: io.EOF itself. An error
+// that only wraps it is a failure. net/http reports a connection closed
+// before any answer as an error wrapping io.EOF, and taking that for the
+// end of the data would pass an upstream that answered nothing off as one
+// that sent an empty file.
+func ended(err error) bool {
+	return err == io.EOF //nolint:errorlint // the value itself, on purpose
+}
+
 // blamedBody is an upstream response body whose read errors are marked as
 // the upstream's, so they can be told from a failure to store what was read.
 type blamedBody struct{ io.ReadCloser }
 
 func (b blamedBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
-	if err != nil && !errors.Is(err, io.EOF) {
+	if err != nil && !ended(err) {
 		err = blame(err)
 	}
 	return n, err
@@ -602,7 +611,7 @@ func (r *resumeReader) Read(p []byte) (int, error) {
 		}
 		n, err := r.cur.Read(p)
 		r.offset += int64(n)
-		if err == nil || errors.Is(err, io.EOF) {
+		if err == nil || ended(err) {
 			return n, err
 		}
 		_ = r.cur.Close()

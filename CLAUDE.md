@@ -72,7 +72,8 @@ Read `docs/architecture.md` before changing anything structural, and
 
 - `.github/workflows` — named for the event that starts them:
   `pull-request.yaml`, `merge.yaml` (push to main), `release.yaml` (version
-  tag), `release-cut.yaml` (manual button). The checks live once, in
+  tag), `release-cut.yaml` (manual button), `schedule.yaml` (every night:
+  the gate with macOS as well). The checks live once, in
   `quality.yaml`, which the others call. A new check goes in `quality.yaml`;
   a new workflow is named for its trigger. Actions are pinned by commit SHA.
 

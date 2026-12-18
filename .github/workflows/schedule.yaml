@@ -1,0 +1,42 @@
+# Runs every night, and when a maintainer starts it by hand. It runs the
+# whole gate on main, with the two things the other workflows leave out or
+# only meet by chance:
+#
+#   - the unit tests on macOS. Hosted macOS runners are often slow to
+#     arrive, and at busy hours sometimes do not arrive at all, which held
+#     up pushes and releases without finding anything. At night the wait
+#     costs nobody anything.
+#   - huggingface.co as it is today. A change on its side that breaks
+#     mirroring shows here within a day, with no commit of ours to blame.
+#
+# A failure here stops nothing. GitHub tells the maintainers by email, and
+# the run is red in the Actions tab.
+#
+# Secrets required: none.
+
+name: Schedule
+
+on:
+  schedule:
+    # 07:23 UTC: night in the Americas, early morning in Europe, and off
+    # the hour, when GitHub's queues are longest.
+    - cron: "23 7 * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+# One run at a time; a new one waits for the one in progress.
+concurrency:
+  group: schedule
+  cancel-in-progress: false
+
+jobs:
+  quality:
+    name: Quality
+    # GitHub runs schedules in forks too; this one is the project's.
+    if: github.repository == 'model-delivery/registry' || github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/quality.yaml
+    with:
+      mirror-from-huggingface: true
+      unit-test-on: '["ubuntu-latest", "macos-latest", "windows-latest"]'

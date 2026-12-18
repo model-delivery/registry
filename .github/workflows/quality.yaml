@@ -5,6 +5,7 @@
 #   pull-request.yaml  on a pull request
 #   merge.yaml         on a push to main
 #   release.yaml       on a version tag
+#   schedule.yaml      every night, with the unit tests on macOS as well
 #
 # Everything here also runs locally: `task check`, `task test:repeat`,
 # `task test:e2e`, `task test:s3`, `task docker`.
@@ -21,9 +22,9 @@ on:
         type: boolean
         default: false
       unit-test-on:
-        description: The runners the unit tests run on, as a JSON list. A release leaves macOS out (see release.yaml).
+        description: The runners the unit tests run on, as a JSON list. macOS is added by the nightly run only (see schedule.yaml).
         type: string
-        default: '["ubuntu-latest", "macos-latest", "windows-latest"]'
+        default: '["ubuntu-latest", "windows-latest"]'
       repeat-unit-tests:
         description: Also run the unit tests many times over, to find tests that only fail sometimes. A release leaves it out (see release.yaml).
         type: boolean

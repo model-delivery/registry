@@ -75,13 +75,15 @@ can find the one that ran from the event you caused:
 |---|---|---|
 | `pull-request.yaml` | A pull request is opened or updated | Runs the checks |
 | `merge.yaml` | A commit lands on `main` | Runs the checks again, plus the test against huggingface.co, then publishes the `edge` container image |
-| `release.yaml` | A version tag (`v1.2.3`) is pushed | Requires that the tagged commit passed `merge.yaml`, runs the checks again except the macOS unit tests and the repeated unit tests, then publishes the container image, the binaries and the GitHub release |
+| `release.yaml` | A version tag (`v1.2.3`) is pushed | Requires that the tagged commit passed `merge.yaml`, runs the checks again except the repeated unit tests, then publishes the container image, the binaries and the GitHub release |
 | `release-cut.yaml` | A maintainer presses **Cut release** | Picks the next version, tags `main`, starts `release.yaml` |
-| `quality.yaml` | Called by the three above | The checks themselves, in one place |
+| `schedule.yaml` | Every night, or a maintainer starts it | Runs the checks on `main`, with the unit tests on macOS and the test against huggingface.co. A failure stops nothing; it is a warning |
+| `quality.yaml` | Called by the four above | The checks themselves, in one place |
 
 The checks are: tidy module files, formatting, the copyright header on
 every Go file, `go vet`, golangci-lint, govulncheck, unit
-tests on Linux, macOS and Windows (with the race detector on Linux), the
+tests on Linux and Windows (with the race detector on Linux; macOS runs
+every night, since its hosted runners are slow to arrive), the
 real `huggingface_hub` client against the registry, the storage tests
 against a real S3-compatible server, and a build-and-start of the
 container image. `task check`, `task test:e2e`, `task test:s3` and

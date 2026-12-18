@@ -2,6 +2,11 @@
 # Then read the admin token from the first lines of: docker compose logs registry
 services:
   registry:
+    # "latest" is the newest release, which suits trying the registry out.
+    # For a registry you keep, name a release ("0.8.0", or "0.8" for its
+    # fixes) and change it when you choose to upgrade; better still, add
+    # its digest ("0.8.0@sha256:..."), so that the tag cannot be moved
+    # under you. Read the upgrade notes in docs/operations.md first.
     image: ghcr.io/model-delivery/registry:latest
     build: .
     restart: unless-stopped

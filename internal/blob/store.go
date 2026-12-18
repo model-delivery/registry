@@ -16,6 +16,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
+	"sync"
 	"time"
 
 	"github.com/model-delivery/registry/internal/datadir"
@@ -110,6 +112,11 @@ func blobKey(digest string) (string, error) {
 // FS stores blobs as files under root/blobs/sha256/<2 hex>/<digest>.
 type FS struct {
 	root datadir.Dir
+	// publishing orders the publishing of one digest against another of
+	// the same digest, by its first byte: on Windows a rename that replaces
+	// a file fails, and the file cannot be opened, while another rename is
+	// replacing it (see publish).
+	publishing [256]sync.Mutex
 }
 
 // NewFS opens (creating if needed) a filesystem store in the data
@@ -167,6 +174,10 @@ func (s *FS) publish(ctx context.Context, tmp string, info Info) error {
 	if err != nil {
 		return err
 	}
+	// The digest is valid, so its first two characters are hex.
+	first, _ := strconv.ParseUint(info.SHA256[:2], 16, 8)
+	s.publishing[first].Lock()
+	defer s.publishing[first].Unlock()
 	if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
 		return fmt.Errorf("fs: publish %s: %w", info.SHA256, err)
 	}

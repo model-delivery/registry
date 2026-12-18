@@ -255,7 +255,7 @@ func TestTheLastFetchSlotIsKeptForWorkThatIsVouchedFor(t *testing.T) {
 			go func() {
 				release, err := pool.take(waiting, vouchedNow.Load)
 				if err == nil {
-					defer release()
+					release() // before the answer, which is when the count is read
 				}
 				got <- err
 			}()

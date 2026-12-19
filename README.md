@@ -161,6 +161,24 @@ image, with nothing to enable.
 
 ![A repository's page: the command to download it, and its files with sizes and digests](docs/images/web-ui-repository.png)
 
+## Guides
+
+Each of these walks through one use, with the commands and the limits:
+
+- [Run your own Hugging Face mirror](https://model.delivery/hugging-face-mirror/):
+  copy models and datasets once and serve them to existing clients with
+  `HF_ENDPOINT`.
+- [Keep a mirror up to date](https://model.delivery/keep-mirrors-in-sync/):
+  follow a repository so the registry mirrors what moves upstream, on a
+  schedule or from CI.
+- [Pull-through cache](https://model.delivery/pull-through-cache/): a
+  caching proxy in front of Hugging Face for CI and clusters, and how to
+  limit it.
+- [Offline and air-gapped networks](https://model.delivery/offline-models/):
+  serve models where there is no route to huggingface.co.
+- [S3 and Cloudflare R2 storage](https://model.delivery/s3-storage/): keep
+  model files in a bucket, with redirected downloads and metadata backups.
+
 ## Install
 
 The server and the command line are the same program, `modelctl`.

@@ -1,6 +1,10 @@
 # Model Delivery Registry
 
-**A self-hosted registry for AI models and datasets that existing Hugging Face tools can download from and upload to.**
+[![Checks](https://github.com/model-delivery/registry/actions/workflows/merge.yaml/badge.svg)](https://github.com/model-delivery/registry/actions/workflows/merge.yaml)
+[![Latest release](https://img.shields.io/github/v/release/model-delivery/registry)](https://github.com/model-delivery/registry/releases/latest)
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
+
+**A self-hosted registry and Hugging Face mirror for AI models and datasets. Existing Hugging Face tools download from it and upload to it.**
 
 Your models. Your infrastructure. Your rules. · [model.delivery](https://model.delivery)
 
@@ -19,6 +23,17 @@ model files on disk. For larger deployments the model files can live in
 any S3-compatible bucket instead. It runs the same on a Raspberry Pi, a
 homelab box or a server.
 
+Why run your own:
+
+- **It keeps working.** Once a model is mirrored, an outage, a rate limit
+  or a removed repository upstream does not stop your builds, training
+  jobs or servers.
+- **The same bytes every time.** Every file is checked against its SHA-256
+  before it is stored, and a revision never changes once recorded.
+- **It works offline.** A mirrored model is served with no connection to
+  huggingface.co, so the registry also runs on a private or air-gapped
+  network.
+
 > **Status: early release.** Downloading, uploading, mirroring, pull-through
 > caching, backups, the CLI and the web UI work, for models and for
 > datasets. The Hugging Face compatible routes are tested against the real
@@ -26,63 +41,15 @@ homelab box or a server.
 > Read [what is not supported yet](#what-is-not-supported-yet) and the
 > [compatibility table](#hugging-face-compatibility) before relying on it.
 
-**Contents:** [What it does](#what-it-does) ·
-[Quick start](#quick-start) ·
+**Contents:** [Quick start](#quick-start) ·
+[What it does](#what-it-does) ·
+[Guides](#guides) ·
 [Install](#install) ·
 [Command line](#command-line) ·
 [Configuration](#configuration) ·
 [Hugging Face compatibility](#hugging-face-compatibility) ·
 [What is not supported yet](#what-is-not-supported-yet) ·
 [How it works](#how-it-works)
-
-## What it does
-
-**Get models in**
-
-- **Mirror** a repository from Hugging Face, or any compatible hub, at a
-  branch, tag or revision id, or every branch and tag in one command.
-  Private and gated repositories work with your Hugging Face token.
-- **Cache on demand.** Optionally, the registry fetches what it does not
-  have: each file the first time someone downloads it.
-- **Keep up to date.** Follow a mirrored repository and the registry
-  mirrors what moves upstream, on a schedule or when CI asks. Earlier
-  revisions stay, tags never move and nothing is deleted.
-- **Several upstreams.** List more than one, in order. When Hugging Face
-  is down the registry carries on from the next, which can be another
-  Model Delivery registry. A repository it holds keeps taking its
-  branches and tags from the upstream it came from, and an upstream can be
-  limited to namespaces (`--upstream-scope`), so that a private hub's
-  names are never asked of a public one.
-- **Push and upload your own**, with `modelctl push` or with Hugging Face
-  tools: `hf upload`, `upload_folder`, `create_commit`. See
-  [the note on large files](#hugging-face-compatibility).
-
-**Serve them**
-
-- **To existing clients**, through the Hugging Face compatible API,
-  including range requests.
-- **Models and datasets.** Everything here works for dataset repositories
-  too, including `load_dataset`. A model and a dataset of the same name
-  are two repositories.
-- **Immutable revisions.** Every revision is addressed by id and never
-  changes. Branches move, tags never do.
-- **Verified content.** Every file is checked against its SHA-256 on the
-  way in and stored once, however many revisions share it.
-  `modelctl verify` re-checks everything later, to find damage.
-
-**Run it**
-
-- **Storage** on local disk, or in an S3-compatible bucket. Verified
-  against Cloudflare R2 and SeaweedFS; AWS S3, Backblaze B2, Ceph and
-  MinIO are expected to work but have not been tested. Downloads can be
-  redirected to signed bucket URLs.
-- **Access control.** Tokens with read, write and admin roles. Downloads
-  can be open or require a token.
-- **Backups.** The metadata database is snapshotted on a schedule or on
-  demand, verified, and stored beside the model files.
-- **Monitoring.** `GET /metrics` is a Prometheus endpoint. No metric
-  names a repository or a file.
-- **Web UI.** Browse repositories, revisions, files and storage use.
 
 ## Quick start
 
@@ -160,6 +127,55 @@ image, with nothing to enable.
 ![The web UI's list of repositories, with their source, revisions and size](docs/images/web-ui-repositories.png)
 
 ![A repository's page: the command to download it, and its files with sizes and digests](docs/images/web-ui-repository.png)
+
+## What it does
+
+**Get models in**
+
+- **Mirror** a repository from Hugging Face, or any compatible hub, at a
+  branch, tag or revision id, or every branch and tag in one command.
+  Private and gated repositories work with your Hugging Face token.
+- **Cache on demand.** Optionally, the registry fetches what it does not
+  have: each file the first time someone downloads it.
+- **Keep up to date.** Follow a mirrored repository and the registry
+  mirrors what moves upstream, on a schedule or when CI asks. Earlier
+  revisions stay, tags never move and nothing is deleted.
+- **Several upstreams.** List more than one, in order. When Hugging Face
+  is down the registry carries on from the next, which can be another
+  Model Delivery registry. A repository it holds keeps taking its
+  branches and tags from the upstream it came from, and an upstream can be
+  limited to namespaces (`--upstream-scope`), so that a private hub's
+  names are never asked of a public one.
+- **Push and upload your own**, with `modelctl push` or with Hugging Face
+  tools: `hf upload`, `upload_folder`, `create_commit`. See
+  [the note on large files](#hugging-face-compatibility).
+
+**Serve them**
+
+- **To existing clients**, through the Hugging Face compatible API,
+  including range requests.
+- **Models and datasets.** Everything here works for dataset repositories
+  too, including `load_dataset`. A model and a dataset of the same name
+  are two repositories.
+- **Immutable revisions.** Every revision is addressed by id and never
+  changes. Branches move, tags never do.
+- **Verified content.** Every file is checked against its SHA-256 on the
+  way in and stored once, however many revisions share it.
+  `modelctl verify` re-checks everything later, to find damage.
+
+**Run it**
+
+- **Storage** on local disk, or in an S3-compatible bucket. Verified
+  against Cloudflare R2 and SeaweedFS; AWS S3, Backblaze B2, Ceph and
+  MinIO are expected to work but have not been tested. Downloads can be
+  redirected to signed bucket URLs.
+- **Access control.** Tokens with read, write and admin roles. Downloads
+  can be open or require a token.
+- **Backups.** The metadata database is snapshotted on a schedule or on
+  demand, verified, and stored beside the model files.
+- **Monitoring.** `GET /metrics` is a Prometheus endpoint. No metric
+  names a repository or a file.
+- **Web UI.** Browse repositories, revisions, files and storage use.
 
 ## Guides
 

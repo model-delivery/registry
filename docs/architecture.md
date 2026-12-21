@@ -426,6 +426,23 @@ a sync then fails, and reports each followed ref as `held`
 the server's metrics implement with the upstream's position as the only
 label, and `GET /api/v1/upstreams` shows each upstream's state.
 
+**Registries as each other's upstream.** Two registries can each list the
+other, so what one asks an upstream can come back to it as a request.
+Left alone, that request would join the fetch in flight for the same
+revision, which is itself waiting for the answer. Every request to an
+upstream therefore carries `X-Registry-Via` (`mirror.ViaHeader`): the
+registries the question has passed through, each named by an id it made
+up at start (`Server.instance`), ending with the sender. The chain a
+request arrived with travels in its context and is copied to the job it
+starts, so the job's upstream requests pass it on. A request that names
+this registry, or carries a chain of `mirror.MaxVia` ids, has come back
+(`cameBack`, `internal/server/loop.go`): it is answered from what the
+registry holds and starts no pull-through, for a listing or a file, so
+the asker moves on to its next upstream. The header is sent to the
+upstream's own origin only, never to a host it redirects to. It is the
+caller's to write; naming this registry in it gains a client nothing but
+a request that is not pulled through.
+
 ## Pull-through caching
 
 Pull-through fetches what is asked for and nothing more, at two levels.
@@ -827,6 +844,58 @@ plugin system; each is a small interface or a single function.
   Two changes are not logged: storing a file that no revision names yet,
   and creating a branch through the Hugging Face route. An audit log would
   start from these lines.
+
+## What assumes one process
+
+One process owns a data directory, and a good deal relies on it. This is
+the list to work through before two processes ever share a database or a
+bucket; nothing here is a plan to do so.
+
+Kept in the process's memory, and so unknown to a second process:
+
+- **The order of storing and removing a blob.** The per-digest locks
+  (`Registry.locks`) keep garbage collection from removing a blob between
+  its being stored and its being recorded, and the blobs a writer has
+  uploaded and not yet named in a revision are remembered in memory
+  (`awaiting`). A second process collecting garbage would know of neither.
+- **Pull-through's bookkeeping** (`puller`): the one fetch per file and
+  per listing that every waiting request shares, the fetch slots, the
+  bytes reserved against `--pull-through-max-total-bytes`, the names
+  recently not found upstream, and the files distrusted after a failed
+  verification. Two processes would each fetch the same file, and the
+  total bound would be counted twice over.
+- **Syncs** (`syncer`): one check per repository at a time, and the
+  schedule itself. Two processes would both run the schedule.
+- **What is known about each upstream**: the breakers and the last
+  success and failure (`mirror.Upstreams`).
+- **The key that signs upload URLs** (`Server.uploadKey`), made at start.
+  An upload URL is honoured only by the process that issued it.
+- **Backups**: one is taken at a time, and each one's name follows the
+  last this process stored (`Registry.backupMu`, `lastBackup`); the
+  scheduled loop and its pruning run in every process that is told to.
+- **Metrics.** Every counter is this process's own.
+- **The id in `X-Registry-Via`** (`Server.instance`). Two processes with
+  one database would be two registries to each other.
+
+On disk, and owned by the process:
+
+- **`tmp/` is cleared when the server starts** (`internal/datadir`): the
+  staging files of another process would go with it.
+- **Garbage collection trusts its own database.** A blob no revision in
+  this database names is removed from the store, which is why two
+  registries on one bucket and prefix remove each other's files.
+- **The database is SQLite**, opened by the one process, in WAL mode on a
+  local disk.
+
+What already does not depend on it: tokens and every other record are in
+the database, a signed-in browser carries its token and the server keeps
+no session, blobs are named by their content so storing one twice is
+harmless, and a revision never changes once recorded. All SQL is in
+`internal/registry`.
+
+Two whole registries, each with its own data directory and bucket prefix
+and each listing the other as an upstream, are supported today; see
+[Several upstreams](#several-upstreams).
 
 ## What it deliberately is not
 

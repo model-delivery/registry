@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/model-delivery/registry/internal/blob"
+	"github.com/model-delivery/registry/internal/mirror"
 	"github.com/model-delivery/registry/internal/registry"
 )
 
@@ -479,6 +480,13 @@ func (s *Server) hfResolve(w http.ResponseWriter, r *http.Request, repo, rev, fi
 		if s.puller == nil {
 			writeHFError(w, http.StatusNotFound, hfCodeEntryNotFound, fmt.Sprintf(
 				"%s is listed in this revision but was never fetched from upstream, and pull-through is off: run `%s` or turn pull-through on", filePath, mirrorCommand(repo)), nil)
+			return
+		}
+		if cameBack(r.Context()) {
+			// The fetch in flight for this file may be the one that is asking
+			// (loop.go): waiting for it would wait for itself.
+			writeHFError(w, http.StatusNotFound, hfCodeEntryNotFound, fmt.Sprintf(
+				"%s is listed in this revision and not fetched yet, and this request has already passed through this registry (%s), so it is not fetched for it", filePath, mirror.ViaHeader), nil)
 			return
 		}
 		// The file is fetched, by this request or by the fetch already in

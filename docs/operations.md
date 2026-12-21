@@ -1010,9 +1010,19 @@ A has. That is for repositories B does not hold yet: one B holds keeps
 taking its branches, tags and listings from the upstream it came from,
 while its files can come from either. Every copy is verified against the
 digests in the listing, so a registry in the chain cannot hand on bytes
-other than the ones the listing names. Avoid a cycle in which each
-registry asks only the other and nothing else: a revision neither holds
-is then looked for back and forth until one of them gives up.
+other than the ones the listing names.
+
+Registries that list each other do not ask in circles. Every request a
+registry sends to an upstream names the registries the question has
+passed through, in an `X-Registry-Via` header, each by an id it makes up
+when it starts. A registry that finds itself there answers from what it
+holds and asks no upstream, so the one that asked goes on to its next
+upstream: with A and B each listing the other and then Hugging Face, a
+model neither holds is fetched from Hugging Face on the first request. A
+hub that is not a registry ignores the header. If a proxy between two
+registries removes it, a model neither holds waits for the upstream
+timeout, a minute, before the next upstream is asked; let the header
+through.
 
 ### What it does not do
 

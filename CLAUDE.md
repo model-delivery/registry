@@ -38,13 +38,15 @@ Read `docs/architecture.md` before changing anything structural, and
   ordered list of upstreams: trying them in turn, the most useful error,
   the breakers), `route.go` (which upstreams may be asked about one
   repository: every operation takes its candidates from there), `guard.go`
-  (where an upstream may send the registry).
+  (where an upstream may send the registry), `via.go` (naming the
+  registries a request to an upstream has passed through).
 - `internal/server` — HTTP. `server.go` has the route table, the access
   gate and the error writers. Then one file per surface: `hf.go` (Hugging
   Face download routes), `hfupload.go` (Hugging Face upload routes),
   `pullthrough.go` (fetching from upstream on demand), `sync.go` (checking
   followed repositories against their upstream, on a schedule and when
   asked), `stream.go` (sending a file to clients while it is fetched),
+  `loop.go` (a request that has come back through another registry),
   `api.go` and
   `backup.go` (`/api/v1`), `ui.go` plus `templates/` and `static/` (web
   UI), `limits.go` (bounds on request bodies), `metrics.go` (every metric
@@ -204,6 +206,16 @@ are exercised), `task build`, `task docker`.
   the binding (`Upstreams.eligible`); its patterns are matched by
   `mirror.MatchAny` and nothing else. `internal/server/binding_test.go`
   and `scope_test.go` are where a case joins.
+- **A request that has come back starts no pull-through.** Registries
+  can list each other as upstreams. Every upstream request names the
+  registries it has passed through (`mirror.ViaHeader`, set in
+  `Upstream.get` from the context's chain and `Upstream.Instance`), and a
+  request that names this one is answered from what is held
+  (`cameBack`, `internal/server/loop.go`): `Server.resolve` and the
+  pending-file branch of `hf.go` check it. A new place that starts or
+  joins a pull-through job for a request checks it too, and a job passes
+  on the chain of the request that started it (`pullJob.via`).
+  `internal/server/mutual_test.go` is where a case joins.
 - **Small request bodies are read with `Server.readJSON` or
   `Server.formValue`**, which bound their size and the time the client has
   to send them. Blob and file transfers are deliberately unbounded in

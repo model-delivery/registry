@@ -136,6 +136,9 @@ type Server struct {
 	cfg    Config
 	log    *slog.Logger
 	puller *puller // nil unless pull-through caching is on
+	// instance names this registry, for as long as it runs, in the chain of
+	// registries a request to an upstream has passed through (loop.go).
+	instance string
 	// upstreams is the configured upstreams, in order, with what is
 	// remembered about each for as long as the server runs.
 	upstreams *mirror.Upstreams
@@ -176,7 +179,7 @@ func New(reg *registry.Registry, cfg Config) *Server {
 	// The server's lifetime: from here until Shutdown. Background work is
 	// started on it, never on a request's context and never on none.
 	lifetime, stop := context.WithCancel(context.Background())
-	s := &Server{reg: reg, cfg: cfg, log: cfg.Logger, stop: stop, uploadKey: newUploadKey()}
+	s := &Server{reg: reg, cfg: cfg, log: cfg.Logger, stop: stop, uploadKey: newUploadKey(), instance: newID(8)}
 	s.m.declare(cfg.Version, s.now())
 	s.upstreams = s.newUpstreams()
 	s.warnOutOfScope(lifetime)
@@ -586,7 +589,7 @@ func splitPath(escaped string) ([]string, bool) {
 func (s *Server) newUpstreams() *mirror.Upstreams {
 	list := make([]*mirror.Upstream, len(s.cfg.Upstreams))
 	for i, u := range s.cfg.Upstreams {
-		list[i] = &mirror.Upstream{Endpoint: u.URL, Token: u.Token, Scope: u.Scope, Client: s.cfg.UpstreamClient, Log: s.log}
+		list[i] = &mirror.Upstream{Endpoint: u.URL, Token: u.Token, Scope: u.Scope, Client: s.cfg.UpstreamClient, Instance: s.instance, Log: s.log}
 	}
 	set, err := mirror.NewUpstreams(list, s.now, &s.m.upstream)
 	if err != nil {

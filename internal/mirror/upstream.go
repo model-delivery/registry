@@ -105,6 +105,9 @@ type Upstream struct {
 	// client supplied here does its own dialling, so that check is then
 	// limited to addresses written as IP literals.
 	Client *http.Client
+	// Instance names the registry that is asking, in the ViaHeader of every
+	// request sent to this upstream (via.go). Empty adds no name.
+	Instance string
 	// Log receives what the upstream sent with an error answer, which is
 	// kept out of the errors returned to callers. Nil discards it.
 	Log *slog.Logger
@@ -270,6 +273,11 @@ func (u *Upstream) get(ctx context.Context, rawURL string, header http.Header) (
 		req.Header.Set("User-Agent", "model-delivery-registry")
 		if u.Token != "" && trusted {
 			req.Header.Set("Authorization", "Bearer "+u.Token)
+		}
+		// Only the upstream itself is told: a host it redirects to has no
+		// use for the chain.
+		if via := viaFor(ctx, u.Instance); via != "" && trusted {
+			req.Header.Set(ViaHeader, via)
 		}
 		resp, err := client.Do(req)
 		if err != nil {

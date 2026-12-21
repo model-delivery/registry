@@ -238,6 +238,9 @@ type pullJob[T any] struct {
 	// its log lines carry. They are copied: the job never holds the
 	// request's context.
 	origin logIDs
+	// via is the registries the request that started the job had passed
+	// through (loop.go), which the job's upstream requests pass on.
+	via []string
 }
 
 // newJob returns a job that has not started.
@@ -303,7 +306,7 @@ func (p *puller) shareListing(ctx context.Context, key string, work func(ctx con
 // for key among jobs, or starts fresh as that job, taking its slot from
 // pool, and waits for the result as long as ctx lives.
 func shareJob[T any](ctx context.Context, p *puller, jobs map[string]*pullJob[T], pool *slotPool, key string, fresh *pullJob[T], work func(ctx context.Context) (T, error)) (T, error) {
-	fresh.origin = jobIDs(ctx)
+	fresh.origin, fresh.via = jobIDs(ctx), mirror.Via(ctx)
 	job, err := joinJob(ctx, p, jobs, pool, key, fresh, work)
 	if err != nil {
 		var none T
@@ -350,7 +353,7 @@ func joinJob[T any](ctx context.Context, p *puller, jobs map[string]*pullJob[T],
 			job.stop, job.seenAt = stop, p.now()
 			p.mu.Unlock()
 		}, func(ctx context.Context) (err error) {
-			job.result, err = work(ctx)
+			job.result, err = work(mirror.WithVia(ctx, job.via))
 			return err
 		})
 		if job.ended != nil {
@@ -652,7 +655,7 @@ func (p *puller) fetchFile(ctx context.Context, c registry.Commit, f registry.Fi
 		job.admit = func() error { return p.admitFetch(f) }
 		job.release = func() { p.reserved -= f.Size }
 	}
-	job.origin = jobIDs(ctx)
+	job.origin, job.via = jobIDs(ctx), mirror.Via(ctx)
 	job.started = p.m.fetchesStarted
 	job.finished = func(err error) { p.m.fetches.With(pullOutcome(err, false)).Inc() }
 	if p.stream {
@@ -815,7 +818,9 @@ func pullFailure(err error, listing bool) error {
 // revisions into it.
 func (s *Server) resolve(ctx context.Context, repo, rev string) (registry.Commit, error) {
 	c, err := s.reg.Resolve(ctx, repo, rev)
-	if err == nil || s.puller == nil {
+	if err == nil || s.puller == nil || cameBack(ctx) {
+		// A request that has come back to this registry is answered from
+		// what it holds (loop.go).
 		return c, err
 	}
 	switch {

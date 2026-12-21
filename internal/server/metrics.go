@@ -516,7 +516,7 @@ func (s *Server) instrument(next http.Handler) http.Handler {
 		ids, parent := requestIDs(r.Header)
 		w.Header().Set(headerRequestID, ids.request)
 		state := &requestState{}
-		r = r.WithContext(context.WithValue(withLogIDs(r.Context(), ids), requestStateKey{}, state))
+		r = r.WithContext(s.withVia(context.WithValue(withLogIDs(r.Context(), ids), requestStateKey{}, state), r.Header))
 		m := &s.m
 		route := routeClass(r)
 		seen := &statusWriter{ResponseWriter: w}

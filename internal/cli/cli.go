@@ -71,12 +71,19 @@ Client:
   modelctl verify                     re-read every stored file and check it against its digest
   modelctl backup now|list|download   back up the registry's metadata
 
+Sign in:
+  modelctl login <address>            save a registry and your access token for it
+  modelctl status                     show the registries you are signed in to, and the one in use
+  modelctl switch <address>           use another of them
+  modelctl logout [address]           forget one
+  modelctl env                        print what points the hf tools at the registry in use
+
 Recovery (registry stopped):
   modelctl restore <file>|--latest    put a metadata backup back in place
   modelctl version
 
-Client commands read MODELCTL_ENDPOINT (default http://localhost:8080) and
-MODELCTL_TOKEN. Add --json to any of them for machine-readable output.
+Client commands use the registry you signed in to, or MODELCTL_ENDPOINT and
+MODELCTL_TOKEN when they are set (default http://localhost:8080). Add --json to any of them for machine-readable output.
 mirror, push, pull, list, inspect, delete, follow stop and sync work on
 models; add --repo-type dataset to work on datasets instead, as with hf.
 Run "modelctl <command> --help" for a command's flags.
@@ -102,6 +109,7 @@ const (
 // env is what a command needs from its surroundings.
 type env struct {
 	ctx    context.Context
+	stdin  io.Reader
 	stdout io.Writer
 	stderr io.Writer
 	getenv func(string) string
@@ -110,7 +118,12 @@ type env struct {
 // Run executes modelctl with args (without the program name) and returns
 // the process exit code.
 func Run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string) int {
-	e := &env{ctx: ctx, stdout: stdout, stderr: stderr, getenv: getenv}
+	return runWith(ctx, args, os.Stdin, stdout, stderr, getenv)
+}
+
+// runWith is Run with a standard input of the caller's, which login reads.
+func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string) int {
+	e := &env{ctx: ctx, stdin: stdin, stdout: stdout, stderr: stderr, getenv: getenv}
 	if len(args) == 0 {
 		fmt.Fprint(stderr, usage)
 		return 2
@@ -120,6 +133,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv fu
 		"inspect": cmdInspect, "delete": cmdDelete, "token": cmdToken, "gc": cmdGC,
 		"backup": cmdBackup, "restore": cmdRestore, "verify": cmdVerify,
 		"follow": cmdFollow, "sync": cmdSync, "upstreams": cmdUpstreams,
+		"login": cmdLogin, "logout": cmdLogout, "status": cmdStatus, "switch": cmdSwitch, "env": cmdEnv,
 	}
 	switch args[0] {
 	case "help", "-h", "--help":
@@ -162,6 +176,10 @@ type command struct {
 	endpoint string
 	token    string
 	jsonOut  bool
+	// remote is set for a command that talks to a registry; parse then
+	// decides which one, to.
+	remote bool
+	to     target
 	// notes is printed after the flags by --help.
 	notes string
 	// envErr is the first environment variable found with a value that
@@ -209,7 +227,8 @@ func newCommand(e *env, name, synopsis string) *command {
 
 func newClientCommand(e *env, name, synopsis string) *command {
 	c := newCommand(e, name, synopsis)
-	c.StringVar(&c.endpoint, "endpoint", "", "registry URL (env MODELCTL_ENDPOINT; default "+defaultEndpoint+")")
+	c.remote = true
+	c.StringVar(&c.endpoint, "endpoint", "", "registry URL (env MODELCTL_ENDPOINT; default the one signed in to with modelctl login, or "+defaultEndpoint+")")
 	c.StringVar(&c.token, "token", "", "access token; prefer the environment variable MODELCTL_TOKEN, which does not show in the process list")
 	c.BoolVar(&c.jsonOut, "json", false, "print machine-readable JSON")
 	return c
@@ -239,6 +258,12 @@ func (c *command) parse(args []string, minArgs, maxArgs int) ([]string, error) {
 		c.Usage()
 		return nil, usagef("expected %s, got %d", argCount(minArgs, maxArgs), len(pos))
 	}
+	if c.remote {
+		var err error
+		if c.to, err = c.e.target(c.endpoint, c.token); err != nil {
+			return nil, err
+		}
+	}
 	return pos, nil
 }
 
@@ -249,10 +274,18 @@ func argCount(lo, hi int) string {
 	return fmt.Sprintf("%d to %d arguments", lo, hi)
 }
 
-func (c *command) client() *client.Client {
-	return client.New(
-		c.e.option(c.endpoint, defaultEndpoint, "MODELCTL_ENDPOINT"),
-		c.e.option(c.token, "", "MODELCTL_TOKEN"))
+func (c *command) client() *client.Client { return client.New(c.to.endpoint, c.to.token) }
+
+// registry names the registry in use, for a message.
+func (c *command) registry() string { return printable(kit.RedactPasswords(c.to.endpoint)) }
+
+// sayWhere names the registry a command is about to remove something from
+// when a saved sign-in chose it: nothing on the command line or in the
+// environment says which one it is.
+func (c *command) sayWhere() {
+	if c.to.source == fromLogin {
+		fmt.Fprintf(c.e.stderr, "On %s:\n", c.registry())
+	}
 }
 
 func (c *command) printJSON(v any) error {
@@ -375,7 +408,7 @@ func cmdMirror(e *env, args []string) error {
 	case *follow && !*allRefs && registry.IsSHA(*revision):
 		return usagef("--follow keeps a branch up to date, and a revision id never moves; name a branch with --revision, or use --all-refs")
 	}
-	upstreamToken := e.option(*upToken, "", "MODELCTL_UPSTREAM_TOKEN", "HF_TOKEN")
+	upstreamToken := c.upstreamToken(*upToken)
 	if *allRefs {
 		return c.mirrorAllRefs(key, upstreamToken, *follow, *rebind)
 	}
@@ -711,8 +744,9 @@ func cmdDelete(e *env, args []string) error {
 	}
 	typ, _ := repoType(*typeFlag) // checked by repoKey
 	if !*yes {
-		return usagef("deleting %s removes every revision and cannot be undone; pass --yes to confirm", shown(pos[0], typ))
+		return usagef("deleting %s from %s removes every revision and cannot be undone; pass --yes to confirm", shown(pos[0], typ), c.registry())
 	}
+	c.sayWhere()
 	res, err := c.client().DeleteRepo(e.ctx, key)
 	if err != nil {
 		return err
@@ -730,6 +764,7 @@ func cmdGC(e *env, args []string) error {
 	if _, err := c.parse(args, 0, 0); err != nil {
 		return err
 	}
+	c.sayWhere()
 	res, err := c.client().GC(e.ctx)
 	if err != nil {
 		return err
@@ -834,6 +869,7 @@ func cmdToken(e *env, args []string) error {
 		if err != nil {
 			return err
 		}
+		c.sayWhere()
 		if err := c.client().RevokeToken(e.ctx, pos[0]); err != nil {
 			return err
 		}

@@ -5,6 +5,7 @@ go 1.27.5
 require (
 	github.com/johannesboyne/gofakes3 v1.3.0
 	github.com/minio/minio-go/v7 v7.4.1
+	golang.org/x/term v0.48.0
 	modernc.org/sqlite v1.63.0
 )
 

@@ -153,6 +153,9 @@ If you lose every admin token, start the server once with
   write-ahead log, snapshots and restored databases readable by the
   account it runs as and no other (mode `0600`). Stored blobs and backups
   have always been written that way.
+- **In your saved sign-ins, after `modelctl login`.** As plain text, in a
+  file only your account can read; see
+  [using a registry from another machine](#using-a-registry-from-another-machine).
 - **On the command line, if you put them there.** `--token` works, but
   command-line arguments are visible to every account on the machine
   through the process list, and are kept in shell history. Use the
@@ -211,6 +214,60 @@ Create narrower tokens for day-to-day use:
 modelctl token create laptop --role read
 modelctl token create ci --role write
 ```
+
+## Using a registry from another machine
+
+Every `modelctl` command but `serve` and `restore` talks to a registry over
+HTTP, so it works the same from another machine. Sign in once:
+
+```bash
+modelctl login https://models.example.com
+modelctl login https://models.example.com --with-token < token.txt   # nothing to type
+```
+
+`login` checks that the address is a registry before it sends the token,
+and saves the two only if the registry accepts the token. An address
+without a scheme is taken as `https`, or as `http` on this machine.
+
+```bash
+modelctl status                      # the registries you are signed in to; * marks the active one
+modelctl switch staging.example.com  # use another
+modelctl logout staging.example.com  # forget one; the token itself keeps working until it is revoked
+```
+
+**Which registry a command uses.** `--endpoint` and `--token` come first,
+then `MODELCTL_ENDPOINT` and `MODELCTL_TOKEN`, then the active sign-in, then
+`http://localhost:8080`. A token is sent only where it was meant for:
+
+- An address given without a token uses the token saved for that address,
+  and none if there is none.
+- A token given without an address goes to `http://localhost:8080`, not to
+  the active registry.
+
+`delete`, `gc` and `token revoke` print the registry's address first when a
+sign-in chose it. Signing out of the active registry leaves none active; it
+does not move you to another.
+
+**The Hugging Face tools.** `modelctl env` prints `HF_ENDPOINT`, `HF_TOKEN`
+and `HF_HUB_DISABLE_XET=1` (which uploads of large files need) for the
+registry in use:
+
+```bash
+eval "$(modelctl env)"                               # sh, bash, zsh
+modelctl env | source                                # fish
+modelctl env | Out-String | Invoke-Expression        # PowerShell
+```
+
+The output holds your token, so run it rather than print it. It lasts for
+that shell only. `modelctl mirror` reads `HF_TOKEN` as the upstream hub's
+token, but never passes on one that is a registry's: set
+`MODELCTL_UPSTREAM_TOKEN` for a gated repository in such a shell.
+
+**Where it is saved.** In `modelctl/logins.json` under `$XDG_CONFIG_HOME` or
+`~/.config`, or under `%AppData%` on Windows; `MODELCTL_CONFIG` names another
+file. Tokens are in it as plain text, in a file only your account can read
+(mode `0600`), and not in the system's keychain. Use a token of your own
+with the least role you need, so that it can be revoked alone.
 
 ## Open or private
 

@@ -59,7 +59,9 @@ Read `docs/architecture.md` before changing anything structural, and
 - `internal/cli` — the command line: `serve.go` (the server and its
   settings), `cli.go`, `follow.go`, `backup.go` and `verify.go` (the client commands,
   each a call on `internal/client`, and `restore`, which works on a data
-  directory with the registry stopped).
+  directory with the registry stopped), `login.go` (signing in to
+  registries, and `env`) and `logins.go` (the file of saved sign-ins, and
+  which registry a command uses).
 - `internal/kit` — the few helpers more than one package needs (showing a
   size, escaping a path for a URL, the git blob id, writing a file
   atomically). Standard library only. A helper moves here when a second
@@ -260,6 +262,12 @@ are exercised), `task build`, `task docker`.
   path and decodes no response itself; a new request is a new typed method
   there, with a named result. `--json` prints the registry's document as
   it arrived (the result's `Raw`), so do not re-encode a result for it.
+- **A token is sent only to the registry it was given or saved for.**
+  `env.target` (`internal/cli/logins.go`) is the one place that decides a
+  command's registry and token, and `upstreamToken` beside it keeps a
+  registry's token in `HF_TOKEN` from going to the upstream hub.
+  `TestTargetNeverSendsATokenElsewhere` is where a case joins. A command
+  that removes something calls `sayWhere` first.
 - **Every server setting has a flag and an environment variable**, the
   variable being the flag's default, unless it is a secret. Secrets (the
   admin token, the upstream tokens, the S3 keys) are read from the
@@ -309,8 +317,9 @@ checks it and CI runs it. Keep the year a file was first written; do not bump it
 
 ## Style
 
-Standard library first. Runtime dependencies are the pure-Go SQLite driver
-and the minio-go S3 client; neither needs cgo, which keeps the binary easy
+Standard library first. Runtime dependencies are the pure-Go SQLite driver,
+the minio-go S3 client and `golang.org/x/term` (reading a token without
+showing it); none needs cgo, which keeps the binary easy
 to cross-compile. (`gofakes3` is in `go.mod` for tests only.) The
 web UI is server-rendered templates with no JavaScript and no build step.
 Errors shown to users say what to do next. Docs change in the same commit

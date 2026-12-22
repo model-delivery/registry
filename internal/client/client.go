@@ -55,7 +55,7 @@ type APIError struct {
 func (e *APIError) Error() string {
 	switch e.Status {
 	case http.StatusUnauthorized:
-		return "not authorized: set MODELCTL_TOKEN (or --token) to a valid access token"
+		return "not authorized: sign in with modelctl login, or set MODELCTL_TOKEN (or --token) to a valid access token"
 	case http.StatusForbidden:
 		return "forbidden: " + e.Message
 	}

@@ -234,10 +234,29 @@ modelctl gc                         remove stored files nothing references
 modelctl verify                     re-read every stored file and check it against its digest
 modelctl backup now|list|download   back up the registry's metadata
 modelctl restore <file>|--latest    put a backup back (registry stopped)
+modelctl login <address>            save a registry and your access token for it
+modelctl status                     show the registries you are signed in to, and the one in use
+modelctl switch <address>           use another of them
+modelctl logout [address]           forget one
+modelctl env                        print what points the hf tools at the registry in use
 ```
 
-Client commands read `MODELCTL_ENDPOINT` (default `http://localhost:8080`)
-and `MODELCTL_TOKEN`. Every one accepts `--json` for scripts, and then
+To use a registry on another machine, sign in to it once. `modelctl env`
+then points the Hugging Face tools at it too:
+
+```bash
+modelctl login https://models.example.com   # asks for a token, checks it, saves it
+modelctl list
+eval "$(modelctl env)"                      # HF_ENDPOINT and HF_TOKEN, for this shell
+hf download my-team/my-model
+```
+
+In scripts and CI, set `MODELCTL_ENDPOINT` (default `http://localhost:8080`)
+and `MODELCTL_TOKEN` instead; they come before a saved sign-in. See
+[using a registry from another machine](docs/operations.md#using-a-registry-from-another-machine).
+
+Every client command but `login`,
+`switch` and `logout` accepts `--json` for scripts, and then
 prints the registry's answer as it was sent (see [docs/api.md](docs/api.md);
 for `mirror`, the stream's last line; for `inspect --revision`, both answers, as
 `repository` and `revision`). Up to v0.6.1, `mirror --json` also printed

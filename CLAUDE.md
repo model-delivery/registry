@@ -216,7 +216,8 @@ are exercised), `task build`, `task docker`.
   (`cameBack`, `internal/server/loop.go`): `Server.resolve` and the
   pending-file branch of `hf.go` check it. A new place that starts or
   joins a pull-through job for a request checks it too, and a job passes
-  on the chain of the request that started it (`pullJob.via`).
+  on the chain of the request that started it (`pullJob.via`) and is
+  shared only with requests of the same chain (`jobKey`).
   `internal/server/mutual_test.go` is where a case joins.
 - **Small request bodies are read with `Server.readJSON` or
   `Server.formValue`**, which bound their size and the time the client has
@@ -266,8 +267,13 @@ are exercised), `task build`, `task docker`.
   `env.target` (`internal/cli/logins.go`) is the one place that decides a
   command's registry and token, and `upstreamToken` beside it keeps a
   registry's token in `HF_TOKEN` from going to the upstream hub.
-  `TestTargetNeverSendsATokenElsewhere` is where a case joins. A command
-  that removes something calls `sayWhere` first.
+  `TestTargetNeverSendsATokenElsewhere` is where a case joins, and
+  `checkRedirect` (`internal/client`) keeps the token from following a
+  redirect to another origin. A command that removes something calls
+  `sayWhere` first.
+- **What a command prints for a person goes through `sayf`**, which
+  escapes control characters in every string: a registry's answer is not
+  trusted with the terminal.
 - **Every server setting has a flag and an environment variable**, the
   variable being the flag's default, unless it is a secret. Secrets (the
   admin token, the upstream tokens, the S3 keys) are read from the

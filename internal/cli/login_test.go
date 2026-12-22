@@ -304,16 +304,18 @@ func TestEnvForTheHuggingFaceTools(t *testing.T) {
 		want  string
 		code  int
 	}{
-		{"sh", "md_a'b", []string{"--shell", "sh"}, nil,
-			"export HF_ENDPOINT='https://models.example.com'\nexport HF_TOKEN='md_a'\\''b'\nexport HF_HUB_DISABLE_XET='1'\n", 0},
-		{"fish", `md_a'b\`, []string{"--shell", "fish"}, nil,
-			"set -gx HF_ENDPOINT 'https://models.example.com'\nset -gx HF_TOKEN 'md_a\\'b\\\\'\nset -gx HF_HUB_DISABLE_XET '1'\n", 0},
-		{"powershell", "md_a'b", []string{"--shell", "powershell"}, nil,
-			"$env:HF_ENDPOINT = 'https://models.example.com'\n$env:HF_TOKEN = 'md_a''b'\n$env:HF_HUB_DISABLE_XET = '1'\n", 0},
+		{"sh", "md_ab", []string{"--shell", "sh"}, nil,
+			"export HF_ENDPOINT='https://models.example.com'\nexport HF_TOKEN='md_ab'\nexport HF_HUB_DISABLE_XET='1'\nunset HF_HUB_DISABLE_IMPLICIT_TOKEN\n", 0},
+		{"fish", "md_ab", []string{"--shell", "fish"}, nil,
+			"set -gx HF_ENDPOINT 'https://models.example.com'\nset -gx HF_TOKEN 'md_ab'\nset -gx HF_HUB_DISABLE_XET '1'\nset -e HF_HUB_DISABLE_IMPLICIT_TOKEN\n", 0},
+		{"powershell", "md_ab", []string{"--shell", "powershell"}, nil,
+			"$env:HF_ENDPOINT = 'https://models.example.com'\n$env:HF_TOKEN = 'md_ab'\n$env:HF_HUB_DISABLE_XET = '1'\nRemove-Item Env:HF_HUB_DISABLE_IMPLICIT_TOKEN -ErrorAction SilentlyContinue\n", 0},
 		{"no token: one left over is removed", "", []string{"--shell", "sh"}, nil,
-			"export HF_ENDPOINT='https://models.example.com'\nunset HF_TOKEN\nexport HF_HUB_DISABLE_XET='1'\n", 0},
+			"export HF_ENDPOINT='https://models.example.com'\nunset HF_TOKEN\nexport HF_HUB_DISABLE_XET='1'\nexport HF_HUB_DISABLE_IMPLICIT_TOKEN='1'\n", 0},
 		{"the shell is found", "", nil, map[string]string{"SHELL": "/usr/bin/fish"},
-			"set -gx HF_ENDPOINT 'https://models.example.com'\nset -e HF_TOKEN\nset -gx HF_HUB_DISABLE_XET '1'\n", 0},
+			"set -gx HF_ENDPOINT 'https://models.example.com'\nset -e HF_TOKEN\nset -gx HF_HUB_DISABLE_XET '1'\nset -gx HF_HUB_DISABLE_IMPLICIT_TOKEN '1'\n", 0},
+		{"a quote, which another shell would end the word at", "", []string{"--shell", "sh"}, map[string]string{"MODELCTL_ENDPOINT": "https://x/';hostname;'"}, "", 1},
+		{"a backslash", `md_a\`, []string{"--shell", "fish"}, nil, "", 1},
 		{"a token no shell line can hold", "md_a\nrm", []string{"--shell", "sh"}, nil, "", 1},
 		{"an unknown shell", "md_a", []string{"--shell", "csh"}, nil, "", 2},
 	}
@@ -337,11 +339,14 @@ func TestEnvForTheHuggingFaceTools(t *testing.T) {
 func TestARegistryTokenInHFTokenIsNotSentUpstream(t *testing.T) {
 	t.Parallel()
 	const saved = "a-token-the-operator-chose"
-	tests := []struct{ name, hfToken, want string }{
-		{"a hub token", "hf_real", "hf_real"},
-		{"a generated registry token", "md_0123", ""},
-		{"a chosen one that is saved", saved, ""},
-		{"the one in use", "in-use", ""},
+	tests := []struct{ name, hfToken, hfEndpoint, want string }{
+		{"a hub token", "hf_real", "", "hf_real"},
+		{"a hub token of another form", "api_org_old", "https://huggingface.co", "api_org_old"},
+		{"a hub token, with the tools pointed at a registry", "hf_real", "https://models.example.com", "hf_real"},
+		{"another token, with the tools pointed at a registry", "chosen-and-signed-out", "https://models.example.com", ""},
+		{"a generated registry token", "md_0123", "", ""},
+		{"a chosen one that is saved", saved, "", ""},
+		{"the one in use", "in-use", "", ""},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -349,8 +354,11 @@ func TestARegistryTokenInHFTokenIsNotSentUpstream(t *testing.T) {
 			p := newPerson(t)
 			var errOut bytes.Buffer
 			e := &env{stderr: &errOut, getenv: func(k string) string {
-				if k == "HF_TOKEN" {
+				switch k {
+				case "HF_TOKEN":
 					return tc.hfToken
+				case "HF_ENDPOINT":
+					return tc.hfEndpoint
 				}
 				return p.env[k]
 			}}
@@ -395,5 +403,25 @@ func TestLoginSaysWhenTheEnvironmentComesFirst(t *testing.T) {
 	_, errOut := p.must(t, reg.Read, "login", reg.URL, "--with-token")
 	if !strings.Contains(errOut, "MODELCTL_TOKEN is set") || !strings.Contains(errOut, defaultEndpoint) || strings.Contains(errOut, "md_other") {
 		t.Fatalf("login wrote %q", errOut)
+	}
+}
+
+// Every string of an answer is escaped when it is printed, not only the
+// fields somebody thought of.
+func TestSayfEscapesEveryString(t *testing.T) {
+	t.Parallel()
+	type kind string
+	var b bytes.Buffer
+	sayf(&b, "%s\t%s %d %v\n", "a\x1b[2J", kind("\x07"), 3, nil)
+	if got, want := b.String(), "a\\x1b[2J\t\\x07 3 <nil>\n"; got != want {
+		t.Fatalf("printed %q, want %q", got, want)
+	}
+}
+
+func TestListEscapesRepositoryNames(t *testing.T) {
+	t.Parallel()
+	reg := newScripted(t, map[string]answer{"GET /api/v1/repos": {body: `{"repos":[{"name":"acme/\u001b[2Jx","source":"\u001b]0;t"}]}`}})
+	if code, out, errOut := reg.run(t, nil, "list"); code != 0 || strings.Contains(out, "\x1b") {
+		t.Fatalf("exit code %d, printed %q %s", code, out, errOut)
 	}
 }

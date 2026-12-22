@@ -23,7 +23,7 @@ func cmdVerify(e *env, args []string) error {
 	done, err := c.client().Verify(e.ctx, func(ev client.VerifyEvent) {
 		switch {
 		case ev.Event == client.EventStart && !c.jsonOut:
-			fmt.Fprintf(e.stderr, "Checking %d stored files, %s. This reads every one of them in full.\n", ev.Blobs, kit.HumanBytes(ev.Bytes))
+			sayf(e.stderr, "Checking %d stored files, %s. This reads every one of them in full.\n", ev.Blobs, kit.HumanBytes(ev.Bytes))
 		case ev.Event == client.EventBlob && ev.Status != client.VerifyOK:
 			failed = append(failed, ev)
 			if c.jsonOut {
@@ -33,7 +33,7 @@ func cmdVerify(e *env, args []string) error {
 			if len(ev.Repos) > 0 {
 				used = "used by " + strings.Join(ev.Repos, ", ")
 			}
-			fmt.Fprintf(e.stdout, "%-10s  %s  %s\n            %s\n            %s\n", ev.Status, ev.SHA256, kit.HumanBytes(ev.Size), ev.Detail, used)
+			sayf(e.stdout, "%-10s  %s  %s\n            %s\n            %s\n", ev.Status, ev.SHA256, kit.HumanBytes(ev.Size), ev.Detail, used)
 		}
 	})
 	if err != nil {
@@ -52,7 +52,7 @@ func cmdVerify(e *env, args []string) error {
 			"docs/operations.md, \"Checking stored files\", says how to put each kind right", done.Failed, done.Blobs)
 	}
 	if !c.jsonOut {
-		fmt.Fprintf(e.stdout, "Verified %d stored files (%s): every one is present and matches its digest\n", done.Blobs, kit.HumanBytes(done.Bytes))
+		sayf(e.stdout, "Verified %d stored files (%s): every one is present and matches its digest\n", done.Blobs, kit.HumanBytes(done.Bytes))
 	}
 	return nil
 }

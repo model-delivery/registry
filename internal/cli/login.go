@@ -36,7 +36,7 @@ const (
 func cmdLogin(e *env, args []string) error {
 	c := newCommand(e, "login", "login <registry address> [--with-token]")
 	withToken := c.Bool("with-token", false, "read the token from standard input instead of asking for it")
-	c.notes = "The token is checked and then saved in a file that only you can read.\n" +
+	c.notes = "The token is checked and then saved as plain text in your configuration directory.\n" +
 		"An address without http:// or https:// is taken as https.\n"
 	pos, err := c.parse(args, 1, 1)
 	if err != nil {
@@ -55,7 +55,7 @@ func cmdLogin(e *env, args []string) error {
 		return err
 	}
 	if u, err := url.Parse(addr); err == nil && u.Scheme == "http" && !isLoopback(u) {
-		fmt.Fprintf(e.stderr, "Warning: %s is not HTTPS, so your token is sent to it unencrypted\n", addr)
+		sayf(e.stderr, "Warning: %s is not HTTPS, so your token is sent to it unencrypted\n", addr)
 	}
 	token, err := e.readToken(addr, *withToken)
 	if err != nil {
@@ -73,7 +73,7 @@ func cmdLogin(e *env, args []string) error {
 	if err := e.saveLogins(saved); err != nil {
 		return err
 	}
-	fmt.Fprintf(e.stdout, "Signed in to %s with token %s (%s)\n", addr, printable(who.Name), printable(who.Role))
+	sayf(e.stdout, "Signed in to %s with token %s (%s)\n", addr, printable(who.Name), printable(who.Role))
 	e.noteOverride()
 	return nil
 }
@@ -110,7 +110,7 @@ func (e *env) noteOverride() {
 		return
 	}
 	if t, err := e.target("", ""); err == nil {
-		fmt.Fprintf(e.stderr, "Note: %s is set and comes before a saved sign-in, so commands use %s\n",
+		sayf(e.stderr, "Note: %s is set and comes before a saved sign-in, so commands use %s\n",
 			strings.Join(set, " and "), printable(kit.RedactPasswords(t.endpoint)))
 	}
 }
@@ -127,7 +127,7 @@ func (e *env) readToken(addr string, piped bool) (string, error) {
 		if !ok || !term.IsTerminal(int(f.Fd())) {
 			return "", usagef("there is no terminal to ask for the token on; pipe it in: modelctl login %s --with-token < token.txt", addr)
 		}
-		fmt.Fprintf(e.stderr, "Access token for %s: ", addr)
+		sayf(e.stderr, "Access token for %s: ", addr)
 		raw, err = readHidden(e.ctx, int(f.Fd()))
 		fmt.Fprintln(e.stderr)
 	}
@@ -222,7 +222,7 @@ func cmdStatus(e *env, args []string) error {
 		})
 	}
 	if len(rows) == 0 {
-		fmt.Fprintf(e.stdout, "Not signed in to any registry; commands use %s. Sign in with: modelctl login <address>\n", printable(shownInUse))
+		sayf(e.stdout, "Not signed in to any registry; commands use %s. Sign in with: modelctl login <address>\n", printable(shownInUse))
 		return nil
 	}
 	tw := c.table()
@@ -235,13 +235,13 @@ func cmdStatus(e *env, args []string) error {
 		if role == "" {
 			role = "-"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", mark, printable(r.Endpoint), printable(r.Token), printable(role), printable(r.Detail))
+		sayf(tw, "%s\t%s\t%s\t%s\t%s\n", mark, printable(r.Endpoint), printable(r.Token), printable(role), printable(r.Detail))
 	}
 	if err := tw.Flush(); err != nil {
 		return err
 	}
 	if saved.Active == "" && inUse.source == fromDefault {
-		fmt.Fprintf(e.stderr, "None is active, so commands use %s. Choose one with: modelctl switch <address>\n", inUse.endpoint)
+		sayf(e.stderr, "None is active, so commands use %s. Choose one with: modelctl switch <address>\n", inUse.endpoint)
 	}
 	e.noteOverride()
 	return nil
@@ -255,6 +255,8 @@ func whyNot(err error) string {
 		return "token not accepted; sign in again"
 	case errors.As(err, &api):
 		return fmt.Sprintf("answered HTTP %d", api.Status)
+	case errors.Is(err, client.ErrTokenWithheld):
+		return "redirects to another address"
 	case errors.Is(err, client.ErrNotRegistry):
 		return "does not answer as a registry"
 	}
@@ -279,7 +281,7 @@ func cmdSwitch(e *env, args []string) error {
 	if err := e.saveLogins(saved); err != nil {
 		return err
 	}
-	fmt.Fprintf(e.stdout, "Commands now use %s\n", addr)
+	sayf(e.stdout, "Commands now use %s\n", addr)
 	e.noteOverride()
 	return nil
 }
@@ -319,10 +321,10 @@ func cmdLogout(e *env, args []string) error {
 	if err := e.saveLogins(saved); err != nil {
 		return err
 	}
-	fmt.Fprintf(e.stdout, "Signed out of %s\n", addr)
-	fmt.Fprintf(e.stderr, "The token %s still works; an administrator can end it with modelctl token revoke\n", printable(name))
+	sayf(e.stdout, "Signed out of %s\n", addr)
+	sayf(e.stderr, "The token %s still works; an administrator can end it with modelctl token revoke\n", printable(name))
 	if wasActive && len(saved.Registries) > 0 {
-		fmt.Fprintf(e.stderr, "No registry is active now, so commands use %s. Choose one with: modelctl switch <address>\n", defaultEndpoint)
+		sayf(e.stderr, "No registry is active now, so commands use %s. Choose one with: modelctl switch <address>\n", defaultEndpoint)
 	}
 	return nil
 }
@@ -336,8 +338,8 @@ func cmdEnv(e *env, args []string) error {
 	shell := c.String("shell", "", "the shell to write for: sh (also bash and zsh), fish or powershell; found from the environment when left out")
 	c.notes = "The output holds your access token. Run it, rather than reading it:\n" +
 		"  sh, bash, zsh   eval \"$(modelctl env)\"\n" +
-		"  fish            modelctl env | source\n" +
-		"  PowerShell      modelctl env | Out-String | Invoke-Expression\n"
+		"  fish            modelctl env --shell fish | source\n" +
+		"  PowerShell      modelctl env --shell powershell | Out-String | Invoke-Expression\n"
 	if _, err := c.parse(args, 0, 0); err != nil {
 		return err
 	}
@@ -347,11 +349,18 @@ func cmdEnv(e *env, args []string) error {
 		// The registry does not speak Xet, which uploads of large files need
 		// to be told.
 		{"HF_HUB_DISABLE_XET", "1"},
+		// Without a token of the registry's, the tools would send it the one
+		// `hf auth login` saved, which is the hub's. With one, this must not
+		// be set: it would keep them from sending HF_TOKEN.
+		{"HF_HUB_DISABLE_IMPLICIT_TOKEN", map[bool]string{true: "1"}[c.to.token == ""]},
 	}
 	doc := map[string]string{}
 	for _, v := range vars {
-		if !plainWord(v.value) {
-			return fmt.Errorf("the value for %s has characters that cannot be used in it", v.name)
+		// Quotes and backslashes are what ends a quoted word in one shell and
+		// not in another. Refused, the output is safe to run even in a shell
+		// it was not written for.
+		if !plainWord(v.value) || strings.ContainsAny(v.value, `'\`) {
+			return fmt.Errorf("the value for %s has a character that cannot be written for a shell: a space, a quote, a backslash or one outside ASCII", v.name)
 		}
 		doc[v.name] = v.value
 	}
@@ -362,24 +371,22 @@ func cmdEnv(e *env, args []string) error {
 		*shell = e.shell()
 	}
 	var set, unset string
-	var quote *strings.Replacer
 	switch *shell {
 	case "sh":
-		set, unset, quote = "export %s='%s'\n", "unset %s\n", strings.NewReplacer(`'`, `'\''`)
+		set, unset = "export %s='%s'\n", "unset %s\n"
 	case "fish":
-		set, unset, quote = "set -gx %s '%s'\n", "set -e %s\n", strings.NewReplacer(`\`, `\\`, `'`, `\'`)
+		set, unset = "set -gx %s '%s'\n", "set -e %s\n"
 	case "powershell":
-		set, unset, quote = "$env:%s = '%s'\n", "Remove-Item Env:%s -ErrorAction SilentlyContinue\n", strings.NewReplacer(`'`, `''`)
+		set, unset = "$env:%s = '%s'\n", "Remove-Item Env:%s -ErrorAction SilentlyContinue\n"
 	default:
 		return usagef("--shell is sh, fish or powershell, not %q", *shell)
 	}
 	for _, v := range vars {
 		if v.value == "" {
-			// A Hugging Face token left in place would be sent to the registry.
 			fmt.Fprintf(e.stdout, unset, v.name)
 			continue
 		}
-		fmt.Fprintf(e.stdout, set, v.name, quote.Replace(v.value))
+		fmt.Fprintf(e.stdout, set, v.name, v.value)
 	}
 	return nil
 }

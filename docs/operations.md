@@ -154,7 +154,7 @@ If you lose every admin token, start the server once with
   account it runs as and no other (mode `0600`). Stored blobs and backups
   have always been written that way.
 - **In your saved sign-ins, after `modelctl login`.** As plain text, in a
-  file only your account can read; see
+  file in your configuration directory; see
   [using a registry from another machine](#using-a-registry-from-another-machine).
 - **On the command line, if you put them there.** `--token` works, but
   command-line arguments are visible to every account on the machine
@@ -243,6 +243,8 @@ then `MODELCTL_ENDPOINT` and `MODELCTL_TOKEN`, then the active sign-in, then
   and none if there is none.
 - A token given without an address goes to `http://localhost:8080`, not to
   the active registry.
+- If the registry redirects to another address, as downloads are with
+  `--s3-redirect`, the token is not sent on to it.
 
 `delete`, `gc` and `token revoke` print the registry's address first when a
 sign-in chose it. Signing out of the active registry leaves none active; it
@@ -254,19 +256,23 @@ registry in use:
 
 ```bash
 eval "$(modelctl env)"                               # sh, bash, zsh
-modelctl env | source                                # fish
-modelctl env | Out-String | Invoke-Expression        # PowerShell
+modelctl env --shell fish | source                    # fish
+modelctl env --shell powershell | Out-String | Invoke-Expression
 ```
 
 The output holds your token, so run it rather than print it. It lasts for
-that shell only. `modelctl mirror` reads `HF_TOKEN` as the upstream hub's
+that shell only. Without a token for the registry it removes `HF_TOKEN` and
+sets `HF_HUB_DISABLE_IMPLICIT_TOKEN=1`, so that the tools do not send your
+Hugging Face token to the registry. `modelctl mirror` reads `HF_TOKEN` as the upstream hub's
 token, but never passes on one that is a registry's: set
 `MODELCTL_UPSTREAM_TOKEN` for a gated repository in such a shell.
 
 **Where it is saved.** In `modelctl/logins.json` under `$XDG_CONFIG_HOME` or
 `~/.config`, or under `%AppData%` on Windows; `MODELCTL_CONFIG` names another
-file. Tokens are in it as plain text, in a file only your account can read
-(mode `0600`), and not in the system's keychain. Use a token of your own
+file. Tokens are in it as plain text, not in the system's keychain. On Linux
+and macOS only your account can read the file (mode `0600`). On Windows it is
+as private as the folder it is in: do not point `MODELCTL_CONFIG` at a shared
+one. Use a token of your own
 with the least role you need, so that it can be revoked alone.
 
 ## Open or private

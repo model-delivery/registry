@@ -21,8 +21,10 @@ import (
 )
 
 // The registries a person has signed in to with `modelctl login` are kept
-// in one file that only they can read. A token in it belongs to the address
-// it was saved for and is never sent to another.
+// in one file. It is created readable by its owner only. Windows ignores
+// that: there it is as private as the directory it is in, which is the
+// user's own unless they named another. A token in it belongs to the
+// address it was saved for and is never sent to another.
 
 const (
 	loginsDirMode = 0o700
@@ -229,6 +231,13 @@ func (e *env) target(endpointFlag, tokenFlag string) (target, error) {
 	return t, nil
 }
 
+// isHub reports whether HF_ENDPOINT's value leaves the Hugging Face tools
+// with the hub itself: it is not set, or names it.
+func isHub(endpoint string) bool {
+	u, err := url.Parse(endpoint)
+	return endpoint == "" || (err == nil && strings.EqualFold(u.Hostname(), "huggingface.co"))
+}
+
 // upstreamToken is the token `modelctl mirror` passes on for the upstream
 // hub. HF_TOKEN stands in for one, except when it holds a registry's token,
 // as it does after `modelctl env`: that one is not the hub's to see.
@@ -240,7 +249,10 @@ func (c *command) upstreamToken(flagValue string) string {
 	if t == "" {
 		return ""
 	}
-	own := strings.HasPrefix(t, "md_") || t == c.to.token
+	own := strings.HasPrefix(t, "md_") || t == c.to.token ||
+		// The Hugging Face tools are pointed elsewhere, so their token is for
+		// there, unless it is plainly the hub's.
+		(!isHub(c.e.getenv("HF_ENDPOINT")) && !strings.HasPrefix(t, "hf_"))
 	if !own {
 		saved, _ := c.e.loadLogins() // a file that cannot be read was reported by target
 		for _, l := range saved.Registries {

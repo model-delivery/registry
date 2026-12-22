@@ -31,7 +31,7 @@ func cmdBackup(e *env, args []string) error {
 		if c.jsonOut {
 			return c.printJSON(res.Raw)
 		}
-		fmt.Fprintf(e.stdout, "Stored backup %s (%s): %d repositories, %d revisions\n",
+		sayf(e.stdout, "Stored backup %s (%s): %d repositories, %d revisions\n",
 			res.Backup.Name, kit.HumanBytes(res.Backup.Size), res.Contents.Repos, res.Contents.Revisions)
 		c.warn(res.Warning)
 		return nil
@@ -55,7 +55,7 @@ func cmdBackup(e *env, args []string) error {
 		tw := c.table()
 		fmt.Fprintln(tw, "BACKUP\tSIZE\tCREATED")
 		for _, b := range list.Backups {
-			fmt.Fprintf(tw, "%s\t%s\t%s\n", b.Name, kit.HumanBytes(b.Size), localTime(b.CreatedAt))
+			sayf(tw, "%s\t%s\t%s\n", b.Name, kit.HumanBytes(b.Size), localTime(b.CreatedAt))
 		}
 		return tw.Flush()
 
@@ -78,7 +78,7 @@ func cmdBackup(e *env, args []string) error {
 		if c.jsonOut {
 			return c.printJSON(map[string]any{"file": pos[0], "size": n, "contents": info})
 		}
-		fmt.Fprintf(e.stdout, "Saved a verified snapshot to %s (%s): %d repositories, %d revisions\n",
+		sayf(e.stdout, "Saved a verified snapshot to %s (%s): %d repositories, %d revisions\n",
 			pos[0], kit.HumanBytes(n), info.Repos, info.Revisions)
 		return nil
 	}
@@ -121,9 +121,9 @@ func cmdRestore(e *env, args []string) error {
 		}
 		res = registry.Restored{Backup: pos[0], Contents: info, Previous: previous}
 	}
-	fmt.Fprintf(e.stdout, "Restored %s into %s: %d repositories, %d revisions\n", res.Backup, *data, res.Contents.Repos, res.Contents.Revisions)
+	sayf(e.stdout, "Restored %s into %s: %d repositories, %d revisions\n", res.Backup, *data, res.Contents.Repos, res.Contents.Revisions)
 	if res.Previous != "" {
-		fmt.Fprintf(e.stdout, "The database that was there is kept at %s\n", res.Previous)
+		sayf(e.stdout, "The database that was there is kept at %s\n", res.Previous)
 	}
 	fmt.Fprintln(e.stdout, "Start the registry with: modelctl serve")
 	return nil

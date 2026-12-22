@@ -43,7 +43,59 @@ type Client struct {
 
 // New returns a client for the registry at endpoint.
 func New(endpoint, token string) *Client {
-	return &Client{Endpoint: strings.TrimRight(endpoint, "/"), Token: token, HTTP: &http.Client{}}
+	return &Client{Endpoint: strings.TrimRight(endpoint, "/"), Token: token, HTTP: &http.Client{CheckRedirect: checkRedirect}}
+}
+
+const maxRedirects = 10
+
+// ErrTokenWithheld is a refusal by an address the registry redirected to,
+// which was not sent the token.
+var ErrTokenWithheld = errors.New("the token was not sent on to another address")
+
+var errRedirectedAway = errors.New("what was sent is not sent on to it; use the registry's own address")
+
+// checkRedirect decides what follows a request when the registry redirects
+// it. The token goes to the registry's own scheme, host and port and no
+// other: Go's client would also send it to any port of the same host, to
+// its subdomains and from HTTPS to HTTP, and with --s3-redirect the other
+// address is an object store. A download may be redirected there without
+// the token; a request that sends something is not, since its body can hold
+// an upstream's token.
+func checkRedirect(req *http.Request, via []*http.Request) error {
+	first := via[0]
+	switch {
+	case len(via) >= maxRedirects:
+		return fmt.Errorf("stopped after %d redirects", maxRedirects)
+	case staysWith(first.URL, req.URL):
+		return nil
+	case first.Method != http.MethodGet && first.Method != http.MethodHead:
+		return errRedirectedAway
+	}
+	req.Header.Del("Authorization")
+	return nil
+}
+
+// staysWith reports whether to is still the registry at from: the same
+// origin, or the same host moved from plain HTTP to HTTPS, each on its
+// usual port.
+func staysWith(from, to *url.URL) bool {
+	if !strings.EqualFold(from.Hostname(), to.Hostname()) {
+		return false
+	}
+	if from.Scheme == "http" && to.Scheme == "https" {
+		return port(from) == "80" && port(to) == "443"
+	}
+	return from.Scheme == to.Scheme && port(from) == port(to)
+}
+
+func port(u *url.URL) string {
+	switch {
+	case u.Port() != "":
+		return u.Port()
+	case u.Scheme == "https":
+		return "443"
+	}
+	return "80"
 }
 
 // APIError is a non-2xx answer from the registry.
@@ -106,6 +158,9 @@ func (c *Client) do(ctx context.Context, r request) (*http.Response, error) {
 		req.Header.Set("Authorization", "Bearer "+c.Token)
 	}
 	resp, err := c.HTTP.Do(req)
+	if errors.Is(err, errRedirectedAway) {
+		return nil, fmt.Errorf("the registry at %s redirects to another address: %w", c.Endpoint, errRedirectedAway)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("cannot reach the registry at %s: %w", c.Endpoint, err)
 	}
@@ -113,6 +168,9 @@ func (c *Client) do(ctx context.Context, r request) (*http.Response, error) {
 		return resp, nil
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if at := resp.Request.URL; resp.StatusCode == http.StatusUnauthorized && c.Token != "" && !staysWith(req.URL, at) {
+		return nil, fmt.Errorf("%w: %s redirects to %s://%s; use that address instead if it is your registry", ErrTokenWithheld, c.Endpoint, at.Scheme, at.Host)
+	}
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody))
 	var doc struct {
 		Error string `json:"error"`

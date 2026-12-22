@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"reflect"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -155,10 +156,10 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	case errors.Is(err, flag.ErrHelp):
 		return 0
 	case errors.As(err, new(usageError)):
-		fmt.Fprintf(stderr, "modelctl %s: %s\n", args[0], printable(err.Error()))
+		sayf(stderr, "modelctl %s: %s\n", args[0], printable(err.Error()))
 		return 2
 	default:
-		fmt.Fprintf(stderr, "modelctl %s: %s\n", args[0], printable(err.Error()))
+		sayf(stderr, "modelctl %s: %s\n", args[0], printable(err.Error()))
 		return 1
 	}
 }
@@ -284,7 +285,7 @@ func (c *command) registry() string { return printable(kit.RedactPasswords(c.to.
 // environment says which one it is.
 func (c *command) sayWhere() {
 	if c.to.source == fromLogin {
-		fmt.Fprintf(c.e.stderr, "On %s:\n", c.registry())
+		sayf(c.e.stderr, "On %s:\n", c.registry())
 	}
 }
 
@@ -304,7 +305,7 @@ func (c *command) table() *tabwriter.Writer {
 // asked. The command still succeeded.
 func (c *command) warn(warning string) {
 	if warning != "" {
-		fmt.Fprintf(c.e.stderr, "Warning: %s\n", printable(warning))
+		sayf(c.e.stderr, "Warning: %s\n", printable(warning))
 	}
 }
 
@@ -375,6 +376,18 @@ func printable(s string) string {
 	return b.String()
 }
 
+// sayf is fmt.Fprintf with every string among its arguments made printable.
+// Whatever a command prints for a person to read goes through it, so that
+// no field of an answer is forgotten.
+func sayf(w io.Writer, format string, a ...any) {
+	for i, v := range a {
+		if r := reflect.ValueOf(v); r.IsValid() && r.Kind() == reflect.String {
+			a[i] = printable(r.String())
+		}
+	}
+	fmt.Fprintf(w, format, a...)
+}
+
 func shown(name string, typ client.RepoType) string {
 	if typ == client.Dataset {
 		return "dataset " + name
@@ -426,8 +439,8 @@ func cmdMirror(e *env, args []string) error {
 			return err
 		}
 	} else {
-		fmt.Fprintf(e.stdout, "Mirrored %s at revision %s\n", shown(done.Repo, done.RepoType), done.SHA)
-		fmt.Fprintf(e.stdout, "%d files verified: %s downloaded, %s already stored\n",
+		sayf(e.stdout, "Mirrored %s at revision %s\n", shown(done.Repo, done.RepoType), done.SHA)
+		sayf(e.stdout, "%d files verified: %s downloaded, %s already stored\n",
 			done.Files, kit.HumanBytes(done.DownloadedBytes), kit.HumanBytes(done.ReusedBytes))
 	}
 	if *follow {
@@ -444,7 +457,7 @@ func (c *command) mirrorProgress(ev client.MirrorEvent) {
 	}
 	switch ev.Event {
 	case client.EventStart:
-		fmt.Fprintf(c.e.stderr, "Mirroring %s at revision %s: %d files, %s\n", shown(ev.Repo, ev.RepoType), ev.SHA, ev.Files, kit.HumanBytes(ev.Bytes))
+		sayf(c.e.stderr, "Mirroring %s at revision %s: %d files, %s\n", shown(ev.Repo, ev.RepoType), ev.SHA, ev.Files, kit.HumanBytes(ev.Bytes))
 	case client.EventFile:
 		c.progress(ev.Status, ev.Size, ev.Path)
 	}
@@ -454,7 +467,7 @@ func (c *command) mirrorProgress(ev client.MirrorEvent) {
 // happened to it, its size and its path. Nothing is printed with --json.
 func (c *command) progress(status string, size int64, path string) {
 	if !c.jsonOut {
-		fmt.Fprintf(c.e.stderr, "  %-10s %10s  %s\n", status, kit.HumanBytes(size), printable(path))
+		sayf(c.e.stderr, "  %-10s %10s  %s\n", status, kit.HumanBytes(size), printable(path))
 	}
 }
 
@@ -500,7 +513,7 @@ func cmdPush(e *env, args []string) error {
 	if c.jsonOut {
 		return c.printJSON(res.Raw)
 	}
-	fmt.Fprintf(e.stdout, "Pushed %s at revision %s (%s)\n", shown(res.Repo, res.RepoType), res.SHA, *branch)
+	sayf(e.stdout, "Pushed %s at revision %s (%s)\n", shown(res.Repo, res.RepoType), res.SHA, *branch)
 	return nil
 }
 
@@ -540,7 +553,7 @@ func cmdPull(e *env, args []string) error {
 		}
 		return c.printJSON(out)
 	}
-	fmt.Fprintf(e.stdout, "Pulled %s at revision %s into %s (%d files verified)\n", shown(rev.Repo, rev.RepoType), rev.SHA, target, len(rev.Files))
+	sayf(e.stdout, "Pulled %s at revision %s into %s (%d files verified)\n", shown(rev.Repo, rev.RepoType), rev.SHA, target, len(rev.Files))
 	return nil
 }
 
@@ -591,7 +604,7 @@ func cmdList(e *env, args []string) error {
 			if r.Upstream != "" {
 				source = "mirror"
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\n", r.Name, source, r.Revisions, kit.HumanBytes(r.StoredBytes), localTime(r.UpdatedAt))
+			sayf(tw, "%s\t%s\t%d\t%s\t%s\n", r.Name, source, r.Revisions, kit.HumanBytes(r.StoredBytes), localTime(r.UpdatedAt))
 		}
 		return tw.Flush()
 	})
@@ -687,30 +700,30 @@ func cmdInspect(e *env, args []string) error {
 		}
 		return c.printJSON(d.Raw)
 	}
-	fmt.Fprintf(e.stdout, "Repository: %s\n", shown(d.Name, d.Type))
+	sayf(e.stdout, "Repository: %s\n", shown(d.Name, d.Type))
 	if d.Upstream != "" {
-		fmt.Fprintf(e.stdout, "Mirror of:  %s/%s\n", d.Upstream, key) // the key is the path on the hub
+		sayf(e.stdout, "Mirror of:  %s/%s\n", d.Upstream, key) // the key is the path on the hub
 		if b := boundTo(d.UpstreamPosition, d.Binding); b != "" {
-			fmt.Fprintf(e.stdout, "Names from: %s\n", b)
+			sayf(e.stdout, "Names from: %s\n", b)
 		}
 	}
 	tw := c.table()
 	fmt.Fprintln(tw, "\nREF\tKIND\tREVISION")
 	for _, r := range d.Refs {
-		fmt.Fprintf(tw, "%s\t%s\t%s\n", printable(r.Name), r.Kind, r.SHA)
+		sayf(tw, "%s\t%s\t%s\n", printable(r.Name), r.Kind, r.SHA)
 	}
 	fmt.Fprintln(tw, "\nREVISION\tSOURCE\tFILES\tSIZE\tSTORED")
 	for _, r := range d.Revisions {
-		fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\n", r.SHA, r.Source, r.Files, kit.HumanBytes(r.Bytes), localTime(r.CreatedAt))
+		sayf(tw, "%s\t%s\t%d\t%s\t%s\n", r.SHA, r.Source, r.Files, kit.HumanBytes(r.Bytes), localTime(r.CreatedAt))
 	}
 	if rev != nil {
-		fmt.Fprintf(tw, "\nFILES AT %s\tSIZE\tSHA256\n", kit.Short(rev.SHA))
+		sayf(tw, "\nFILES AT %s\tSIZE\tSHA256\n", kit.Short(rev.SHA))
 		for _, f := range rev.Files {
 			digest := f.SHA256
 			if f.Pending {
 				digest = "(not fetched yet: fetched on first download)"
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\n", printable(f.Path), kit.HumanBytes(f.Size), digest)
+			sayf(tw, "%s\t%s\t%s\n", printable(f.Path), kit.HumanBytes(f.Size), digest)
 		}
 	}
 	return tw.Flush()
@@ -754,7 +767,7 @@ func cmdDelete(e *env, args []string) error {
 	if c.jsonOut {
 		return c.printJSON(res.Raw)
 	}
-	fmt.Fprintf(e.stdout, "Deleted %s: freed %s in %d stored files\n", shown(pos[0], typ), kit.HumanBytes(res.Bytes), res.Blobs)
+	sayf(e.stdout, "Deleted %s: freed %s in %d stored files\n", shown(pos[0], typ), kit.HumanBytes(res.Bytes), res.Blobs)
 	c.warn(res.Warning)
 	return nil
 }
@@ -772,7 +785,7 @@ func cmdGC(e *env, args []string) error {
 	if c.jsonOut {
 		return c.printJSON(res.Raw)
 	}
-	fmt.Fprintf(e.stdout, "Removed %d unreferenced stored files, freed %s\n", res.Blobs, kit.HumanBytes(res.Bytes))
+	sayf(e.stdout, "Removed %d unreferenced stored files, freed %s\n", res.Blobs, kit.HumanBytes(res.Bytes))
 	c.warn(res.Warning)
 	return nil
 }
@@ -816,7 +829,7 @@ func cmdUpstreams(e *env, args []string) error {
 			}
 			address += "\t" + scope
 		}
-		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s\n", u.Position, address, token, strings.ReplaceAll(u.Breaker, "_", "-"), when(u.LastSuccess), failure)
+		sayf(tw, "%d\t%s\t%s\t%s\t%s\t%s\n", u.Position, address, token, strings.ReplaceAll(u.Breaker, "_", "-"), when(u.LastSuccess), failure)
 	}
 	return tw.Flush()
 }
@@ -842,7 +855,7 @@ func cmdToken(e *env, args []string) error {
 		if c.jsonOut {
 			return c.printJSON(created.Raw)
 		}
-		fmt.Fprintf(e.stderr, "Created %s token %q. It is shown only this once:\n", *role, pos[0])
+		sayf(e.stderr, "Created %s token %q. It is shown only this once:\n", *role, pos[0])
 		fmt.Fprintln(e.stdout, created.Token)
 		return nil
 	case "list":
@@ -860,7 +873,7 @@ func cmdToken(e *env, args []string) error {
 		tw := c.table()
 		fmt.Fprintln(tw, "NAME\tROLE\tCREATED")
 		for _, t := range list.Tokens {
-			fmt.Fprintf(tw, "%s\t%s\t%s\n", printable(t.Name), t.Role, localTime(t.CreatedAt))
+			sayf(tw, "%s\t%s\t%s\n", printable(t.Name), t.Role, localTime(t.CreatedAt))
 		}
 		return tw.Flush()
 	case "revoke":
@@ -878,7 +891,7 @@ func cmdToken(e *env, args []string) error {
 			// one is the command's own.
 			return c.printJSON(map[string]any{"name": pos[0], "revoked": true})
 		}
-		fmt.Fprintf(e.stdout, "Revoked token %q\n", pos[0])
+		sayf(e.stdout, "Revoked token %q\n", pos[0])
 		return nil
 	}
 	return usagef("unknown subcommand %q: expected create, list or revoke", args[0])

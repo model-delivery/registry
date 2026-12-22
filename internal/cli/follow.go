@@ -36,7 +36,7 @@ func (c *command) mirrorAllRefs(key, upstreamToken string, follow, rebind bool) 
 		}
 	} else {
 		c.printRefs(done.Refs)
-		fmt.Fprintf(c.e.stdout, "Mirrored %s: %s; %s downloaded, %s already stored\n", shown(done.Repo, done.RepoType),
+		sayf(c.e.stdout, "Mirrored %s: %s; %s downloaded, %s already stored\n", shown(done.Repo, done.RepoType),
 			refCounts(done.Refs), kit.HumanBytes(done.DownloadedBytes), kit.HumanBytes(done.ReusedBytes))
 	}
 	if err := refsFailed(done.Refs); err != nil {
@@ -58,7 +58,7 @@ func (c *command) printRefs(refs []client.RefResult) {
 		if sha == "" {
 			sha = r.Previous
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", printable(r.Name), r.Kind, r.Outcome, sha)
+		sayf(tw, "%s\t%s\t%s\t%s\n", printable(r.Name), r.Kind, r.Outcome, sha)
 	}
 	_ = tw.Flush()
 	for _, r := range refs {
@@ -66,7 +66,7 @@ func (c *command) printRefs(refs []client.RefResult) {
 		case client.RefTagMoved, client.RefConflict, client.RefDeletedUpstream, client.RefHeld:
 			c.warn(fmt.Sprintf("%s %s: %s", r.Kind, r.Name, r.Detail))
 		case client.RefFailed:
-			fmt.Fprintf(c.e.stderr, "Failed: %s %s: %s\n", r.Kind, printable(r.Name), printable(r.Detail))
+			sayf(c.e.stderr, "Failed: %s %s: %s\n", r.Kind, printable(r.Name), printable(r.Detail))
 		}
 	}
 }
@@ -111,7 +111,7 @@ func (c *command) startFollowing(key string, opt client.FollowOptions) error {
 		return fmt.Errorf("mirrored, but could not follow it: %w", err)
 	}
 	if !c.jsonOut {
-		fmt.Fprintf(c.e.stdout, "Following %s: %s\n", shown(f.Name, f.Type), follows(f.FollowEntry))
+		sayf(c.e.stdout, "Following %s: %s\n", shown(f.Name, f.Type), follows(f.FollowEntry))
 	}
 	return nil
 }
@@ -162,13 +162,13 @@ func cmdFollow(e *env, args []string) error {
 			} else if f.Failures > 1 {
 				lastErr = fmt.Sprintf("%s (%d checks in a row)", lastErr, f.Failures)
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", shown(f.Name, f.Type), follows(f), followedUpstream(f), when(f.LastCheck), when(f.LastSuccess), when(f.LastChange), lastErr)
+			sayf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", shown(f.Name, f.Type), follows(f), followedUpstream(f), when(f.LastCheck), when(f.LastSuccess), when(f.LastChange), lastErr)
 		}
 		if err := tw.Flush(); err != nil {
 			return err
 		}
 		if list.IntervalSeconds > 0 {
-			fmt.Fprintf(e.stdout, "\nThe registry checks each one every %s.\n", time.Duration(list.IntervalSeconds)*time.Second)
+			sayf(e.stdout, "\nThe registry checks each one every %s.\n", time.Duration(list.IntervalSeconds)*time.Second)
 		} else {
 			fmt.Fprintln(e.stdout, "\nThe registry has no sync schedule (REGISTRY_SYNC_INTERVAL); check them with modelctl sync.")
 		}
@@ -193,7 +193,7 @@ func cmdFollow(e *env, args []string) error {
 			return c.printJSON(map[string]any{"repo": key, "followed": false})
 		}
 		typ, _ := repoType(*typeFlag) // checked by repoKey
-		fmt.Fprintf(e.stdout, "No longer following %s; everything it holds stays\n", shown(pos[0], typ))
+		sayf(e.stdout, "No longer following %s; everything it holds stays\n", shown(pos[0], typ))
 		return nil
 	}
 	return usagef("unknown subcommand %q: expected list or stop", args[0])
@@ -218,7 +218,7 @@ func cmdSync(e *env, args []string) error {
 		if c.jsonOut {
 			return c.printJSON(q.Raw)
 		}
-		fmt.Fprintf(e.stdout, "Started a check of %d followed repositories; modelctl follow list shows how they went\n", len(q.Queued))
+		sayf(e.stdout, "Started a check of %d followed repositories; modelctl follow list shows how they went\n", len(q.Queued))
 		return nil
 	}
 	if len(pos) != 1 {
@@ -240,7 +240,7 @@ func cmdSync(e *env, args []string) error {
 	if res.Changed {
 		state = "updated: " + kit.HumanBytes(res.DownloadedBytes) + " downloaded"
 	}
-	fmt.Fprintf(e.stdout, "Checked %s against the upstream: %s\n", shown(res.Name, res.Type), state)
+	sayf(e.stdout, "Checked %s against the upstream: %s\n", shown(res.Name, res.Type), state)
 	return nil
 }
 

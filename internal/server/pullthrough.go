@@ -542,7 +542,7 @@ func (p *puller) ensure(ctx context.Context, repo, rev string) (string, error) {
 	}
 	p.mu.Unlock()
 
-	return p.shareListing(ctx, key, func(ctx context.Context) (string, error) {
+	return p.shareListing(ctx, jobKey(ctx, key), func(ctx context.Context) (string, error) {
 		// A request that missed locally just before another job recorded
 		// this revision arrives here after that job has gone. Look again
 		// before asking the upstream a second time.
@@ -552,6 +552,11 @@ func (p *puller) ensure(ctx context.Context, repo, rev string) (string, error) {
 		plan, err := mirror.PrepareFrom(ctx, p.upstreams, repo, rev)
 		if err != nil {
 			if errors.Is(err, mirror.ErrUpstreamNotFound) {
+				if len(mirror.Via(ctx)) > 0 {
+					// An upstream may have said so only because of the chain
+					// (loop.go), so it is not the answer for anyone else.
+					return "", err
+				}
 				p.mu.Lock()
 				if len(p.misses) > maxRememberedMisses {
 					clear(p.misses)
@@ -576,9 +581,11 @@ func (p *puller) ensure(ctx context.Context, repo, rev string) (string, error) {
 			}
 		}
 		c, err := plan.RecordLazy(ctx, p.reg)
-		if errors.Is(err, registry.ErrBranchHeld) {
-			// A mirror or a sync recorded the branch since this job looked.
-			// It stays where it is, and is the answer.
+		if errors.Is(err, registry.ErrBranchHeld) || errors.Is(err, mirror.ErrUpstreamNotFound) {
+			// A mirror, a sync or a job for another registry's question
+			// (jobKey) recorded the branch, or the repository from another
+			// upstream, since this job looked. It stays as it is, and is the
+			// answer.
 			if held, err := p.reg.Resolve(ctx, plan.Repo, rev); err == nil {
 				return held.Key(), nil
 			}
@@ -669,7 +676,7 @@ func (p *puller) fetchFile(ctx context.Context, c registry.Commit, f registry.Fi
 			}
 		}
 	}
-	return joinJob(ctx, p, p.fileJobs, p.slots, c.Key()+"@"+c.SHA+":"+f.Path, job, func(ctx context.Context) (struct{}, error) {
+	return joinJob(ctx, p, p.fileJobs, p.slots, jobKey(ctx, c.Key()+"@"+c.SHA+":"+f.Path), job, func(ctx context.Context) (struct{}, error) {
 		started := time.Now() // a duration is real time, not the server's clock
 		downloaded, err := mirror.FetchFileWatched(ctx, p.upstreams, p.reg, c, f, job.tail, job.progress)
 		if err != nil {

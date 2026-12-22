@@ -439,9 +439,14 @@ this registry, or carries a chain of `mirror.MaxVia` ids, has come back
 (`cameBack`, `internal/server/loop.go`): it is answered from what the
 registry holds and starts no pull-through, for a listing or a file, so
 the asker moves on to its next upstream. The header is sent to the
-upstream's own origin only, never to a host it redirects to. It is the
-caller's to write; naming this registry in it gains a client nothing but
-a request that is not pulled through.
+upstream's own origin only, never to a host it redirects to.
+
+A request that arrived with a chain shares its pull-through jobs only with
+requests that carry the same chain (`jobKey`). When both registries are
+asked for one model at the same moment, each has a job waiting for the
+other, and the question that arrives must not join it. The header is the
+caller's to write, so a "not found" reached with a chain is not remembered
+either: a made-up chain changes the answer to that request and no other.
 
 ## Pull-through caching
 

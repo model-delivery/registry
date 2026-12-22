@@ -7,6 +7,7 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/model-delivery/registry/internal/mirror"
 )
@@ -18,8 +19,17 @@ import (
 // join, is the one whose question it is. The asker then goes on to its
 // next upstream.
 //
-// The header is the caller's to write. All a client gains by naming this
-// registry in it is that its own request is not pulled through.
+// A request that has passed through another registry also never joins a job
+// that another request started, and none joins its (jobKey). When both of
+// two registries are asked for one model at the same moment, each has a job
+// waiting for the other's answer; the other's question must not wait for
+// that job in turn. It costs a second fetch of the same file when the two
+// coincide.
+//
+// The header is the caller's to write, and what it gets is for that request
+// alone: a chain that names this registry, or is so long that the next
+// registry takes it for one that has come back, can make the answer "not
+// found", which is neither shared with other requests nor remembered.
 
 type cameBackKey struct{}
 
@@ -37,6 +47,15 @@ func (s *Server) withVia(ctx context.Context, h http.Header) context.Context {
 		ctx = context.WithValue(ctx, cameBackKey{}, true)
 	}
 	return ctx
+}
+
+// jobKey is the key a pull-through job for a request is shared under: key,
+// and the chain the request arrived with, if any.
+func jobKey(ctx context.Context, key string) string {
+	if chain := mirror.Via(ctx); len(chain) > 0 {
+		return key + " via " + strings.Join(chain, ",")
+	}
+	return key
 }
 
 // cameBack reports whether the request whose context ctx is has already

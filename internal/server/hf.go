@@ -455,8 +455,14 @@ func (s *Server) hfResolve(w http.ResponseWriter, r *http.Request, repo, rev, fi
 	h := w.Header()
 	h.Set("ETag", `"`+f.ETag()+`"`)
 	if registry.IsSHA(rev) {
-		// A revision id never changes meaning, so its files can be cached forever.
-		h.Set("Cache-Control", "public, max-age=31536000, immutable")
+		// A revision id never changes meaning, so its files can be cached
+		// forever: by anyone where anyone may read, and otherwise only by
+		// the client, never by a cache that would answer others from it.
+		scope := "private"
+		if s.cfg.AnonymousRead {
+			scope = "public"
+		}
+		h.Set("Cache-Control", scope+", max-age=31536000, immutable")
 	} else {
 		h.Set("Cache-Control", "no-cache")
 	}

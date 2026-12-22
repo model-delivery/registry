@@ -12,6 +12,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -201,5 +202,99 @@ func TestARequestThatCameBackIsAnsweredFromWhatIsHeld(t *testing.T) {
 	// Held: served as to anyone.
 	if resp := do(t, http.MethodGet, local.URL+"/hub/model"+file, "", nil, via(full)); resp.StatusCode != http.StatusOK || body(t, resp) != modelFiles["config.json"] {
 		t.Fatalf("a request that came back for a stored file: %d", resp.StatusCode)
+	}
+}
+
+// Both registries are asked for the same model at the same moment. Each
+// asks the other before either has an answer, so each has a job of its own
+// in flight when the other's question arrives. The question must not join
+// that job, which is waiting for the one who asks.
+func TestTwoRegistriesAskedAtOnce(t *testing.T) {
+	t.Parallel()
+	hub := newSwitchHub(t)
+	large := strings.Repeat("weights of a model that has more than a mebibyte ", 30000)
+	push(t, hub.inst, "hub/model", map[string]string{"model.safetensors": large}, client.PushOptions{})
+
+	// meet holds the first question to each registry until both have one.
+	var both sync.WaitGroup
+	both.Add(2)
+	meet := func(bindTo *atomic.Pointer[httputil.ReverseProxy]) string {
+		var first sync.Once
+		front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			first.Do(func() { both.Done(); both.Wait() })
+			bindTo.Load().ServeHTTP(w, r)
+		}))
+		t.Cleanup(front.Close)
+		return front.URL
+	}
+	var toA, toB atomic.Pointer[httputil.ReverseProxy]
+	aFront, bFront := meet(&toA), meet(&toB)
+	a := several(t, server.Config{PullThrough: true}, server.UpstreamConfig{URL: bFront}, server.UpstreamConfig{URL: hub.url})
+	b := several(t, server.Config{PullThrough: true}, server.UpstreamConfig{URL: aFront}, server.UpstreamConfig{URL: hub.url})
+	for in, p := range map[*regtest.Instance]*atomic.Pointer[httputil.ReverseProxy]{a: &toA, b: &toB} {
+		u, err := url.Parse(in.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		proxy := httputil.NewSingleHostReverseProxy(u)
+		proxy.ErrorLog = log.New(io.Discard, "", 0)
+		p.Store(proxy)
+	}
+	var wg sync.WaitGroup
+	for _, in := range []*regtest.Instance{a, b} {
+		wg.Go(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, in.URL+"/hub/model/resolve/main/model.safetensors", nil)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Errorf("no answer: %v", err)
+				return
+			}
+			defer func() { _ = resp.Body.Close() }()
+			got, err := io.ReadAll(resp.Body)
+			if err != nil || resp.StatusCode != http.StatusOK || string(got) != large {
+				t.Errorf("status %d, %d bytes (%v), want the file", resp.StatusCode, len(got), err)
+			}
+		})
+	}
+	wg.Wait()
+}
+
+// A client can write a chain so long that the next registry takes the
+// question for one that has come back and answers "not found". That answer
+// is for that request alone.
+func TestAForgedChainHidesNothingFromOthers(t *testing.T) {
+	t.Parallel()
+	hub := newSwitchHub(t)
+	push(t, hub.inst, "hub/model", modelFiles, client.PushOptions{})
+	b := several(t, server.Config{PullThrough: true}, server.UpstreamConfig{URL: hub.url})
+	a := several(t, server.Config{PullThrough: true}, server.UpstreamConfig{URL: b.URL})
+	file := a.URL + "/hub/model/resolve/main/config.json"
+	forged := map[string]string{mirror.ViaHeader: strings.TrimSuffix(strings.Repeat("r,", mirror.MaxVia-1), ",")}
+	if resp := do(t, http.MethodGet, file, "", nil, forged); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("the forged request: %d, want 404", resp.StatusCode)
+	}
+	if resp := do(t, http.MethodGet, file, "", nil, nil); resp.StatusCode != http.StatusOK || body(t, resp) != modelFiles["config.json"] {
+		t.Fatalf("the next request, without the chain: %d, want the file", resp.StatusCode)
+	}
+}
+
+// A file asked for by revision id may be kept by a shared cache only where
+// anyone may read it.
+func TestOnlyAnOpenRegistrysFilesArePubliclyCacheable(t *testing.T) {
+	t.Parallel()
+	for _, open := range []bool{true, false} {
+		in := regtest.Start(t, server.Config{AnonymousRead: open})
+		pushed := push(t, in, "acme/tiny", modelFiles, client.PushOptions{})
+		resp := do(t, http.MethodGet, in.URL+"/acme/tiny/resolve/"+pushed.SHA+"/config.json", in.Read, nil, nil)
+		want := map[bool]string{true: "public", false: "private"}[open] + ", max-age=31536000, immutable"
+		if got := resp.Header.Get("Cache-Control"); resp.StatusCode != http.StatusOK || got != want {
+			t.Errorf("open %v: status %d, Cache-Control %q, want %q", open, resp.StatusCode, got, want)
+		}
 	}
 }

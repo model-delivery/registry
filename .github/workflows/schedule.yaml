@@ -1,13 +1,16 @@
 # Runs every night, and when a maintainer starts it by hand. It runs the
-# whole gate on main, with the two things the other workflows leave out or
-# only meet by chance:
+# whole gate on main, to meet huggingface.co as it is today: a change on its
+# side that breaks mirroring shows here within a day, with no commit of ours
+# to blame.
 #
-#   - the unit tests on macOS. Hosted macOS runners are often slow to
-#     arrive, and at busy hours sometimes do not arrive at all, which held
-#     up pushes and releases without finding anything. At night the wait
-#     costs nobody anything.
-#   - huggingface.co as it is today. A change on its side that breaks
-#     mirroring shows here within a day, with no commit of ours to blame.
+# Started by hand, it also runs the unit tests on macOS, the only workflow
+# that does:
+#
+#   gh workflow run schedule.yaml -R model-delivery/registry
+#
+# The nightly run leaves macOS out. Hosted macOS runners sometimes do not
+# arrive at all, and that turned the run red night after night without a
+# test having failed, which would have hidden a real failure.
 #
 # A failure here stops nothing. GitHub tells the maintainers by email, and
 # the run is red in the Actions tab.
@@ -39,4 +42,7 @@ jobs:
     uses: ./.github/workflows/quality.yaml
     with:
       mirror-from-huggingface: true
-      unit-test-on: '["ubuntu-latest", "macos-latest", "windows-latest"]'
+      unit-test-on: >-
+        ${{ github.event_name == 'workflow_dispatch'
+        && '["ubuntu-latest", "macos-latest", "windows-latest"]'
+        || '["ubuntu-latest", "windows-latest"]' }}

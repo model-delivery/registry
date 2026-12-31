@@ -4,9 +4,10 @@
 #
 # The tagged commit must have a successful merge.yaml run, or the release
 # stops before it starts. The unit tests run on Linux and Windows, here and
-# there; macOS is tested every night (schedule.yaml), because its hosted
-# runners are often slow to arrive and stalled releases without finding
-# anything. Look at the last nightly run before cutting a release.
+# there; macOS is tested only when schedule.yaml is started by hand, because
+# its hosted runners are often slow to arrive and stalled releases without
+# finding anything. Start it, and look at the result, before cutting a
+# release.
 #
 # Start a release with the "Cut release" button (release-cut.yaml), or by
 # pushing a tag yourself:

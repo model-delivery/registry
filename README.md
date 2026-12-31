@@ -437,6 +437,13 @@ Bug reports and pull requests are welcome. See
 [CONTRIBUTING.md](CONTRIBUTING.md). To report a security problem, see
 [SECURITY.md](SECURITY.md).
 
+## Open models
+
+This project depends on people being free to publish, download and keep open
+model weights. We support protecting that freedom in law.
+[Models Are Speech](https://modelsarespeech.ai/) makes the case and explains
+how to contact your representatives.
+
 ## License
 
 Copyright 2026 [Spectrum Labs LLC](https://spectrumlabs.tech). Licensed under the
